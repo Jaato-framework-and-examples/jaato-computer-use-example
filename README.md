@@ -143,6 +143,9 @@ The design takes that seriously rather than assuming good behaviour:
   content never leaves the device.
 - **Redaction at source.** Password fields are composited over **before compression**, so those
   pixels never leave the device. OS-marked secure windows are excluded before capture.
+- **Label redaction.** Text that looks like a secret (tokens, emails, one-time codes, card and
+  phone numbers) is replaced in labels, titles and acks before it reaches the model. Those nodes'
+  pixels are blanked in the screenshot the model sees.
 - **Metadata vs content.** Window *names* (which app is on screen) flow freely so the controller can
   navigate; window *content* (tree, pixels) is strictly scope-gated.
 - **No hidden fallbacks.** The device never silently retries, re-resolves a stale reference, or

@@ -58,6 +58,7 @@ set-of-marks (`annotate.py`), settle authoring + adaptive tuning
 | `a11y/controller.py` | the act→settle→reobserve cycle + loop state |
 | `a11y/host_tools.py` | the `screen.*` tool surface (03 §8) |
 | `a11y/fastpath.py` | local fast path: simple operator commands run without the model |
+| `a11y/redact.py` | label redaction: secret-looking text kept from the model |
 | `a11y/config.py` | loads `a11y-bridge.yaml` (workspace root) |
 | `run_controller.py` | entrypoint: listener + jaato client + loop |
 
@@ -128,6 +129,34 @@ clicks it or its nearest clickable ancestor. Every local action goes through the
 same act → settle → re-observe cycle and audit log as the model's tools. If the
 device errors mid-action the outcome is reported, never retried through the
 model. The model is told what ran locally at the start of its next turn.
+
+### Label redaction
+
+`packageScope` decides *which* apps the model may see; label redaction decides
+what text from an in-scope app it reads. Before anything goes to the model, spans
+that look like secrets are replaced with `[redacted:<kind>]`. This covers node
+labels in the tree, action acks, Windows window titles and fast-path notes. The
+node's pixels are also blanked in the set-of-marks screenshot, so the text can't
+be read off the image instead.
+
+| category | matches |
+|---|---|
+| `secret` | `sk-…`, `ghp_…`, `xoxb-…`, `AKIA…`, `Bearer …`, long letter+digit tokens |
+| `email` | email addresses |
+| `number` | 6+ digits, optionally space/dash separated: one-time codes, phone, card and account numbers (ISO dates excepted) |
+| `url` | `http(s)://…`, `www.…` (**off by default**: browser tasks need the address bar) |
+
+Only the matching span is replaced ("Signed in as [redacted:email]"), so the
+control stays visible and tappable. Set the categories with `redaction.labels` in
+`a11y-bridge.yaml` (default `[secret, email, number]`; `[]` turns it off). This is
+controller policy: it is never sent to the device. Grounding, the fast path's
+`tap <label>` and the audit log keep the raw labels, because they never reach the
+model.
+
+Limits: it is pattern-based, so text that doesn't look like a secret passes
+through. A redacted node covering more than a quarter of the screen (e.g. a
+WebView whose description matched) keeps its pixels, because the text can't be
+located inside it; its label is still redacted in the tree.
 
 Lines typed while the agent is working still steer the running turn. Disable the
 fast path with `--no-fast-path` or `loop.fast_path: false` in `a11y-bridge.yaml`.

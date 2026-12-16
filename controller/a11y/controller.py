@@ -23,6 +23,7 @@ from . import grounding
 from .audit import AuditLog
 from .device_session import DeviceSession, Observation
 from .protocol import Action, Selector, SettleConfig
+from .redact import NOOP, LabelRedactor
 from .settle_policy import SettleTuner, global_settle, session_default
 from .wire import DeviceError, ErrorCode
 
@@ -37,7 +38,8 @@ class Controller:
                  redaction: dict, settle_ceiling_s: float = 12.0,
                  follow_foreground: bool = True,
                  reacquire: Optional[Callable[[Optional[str]],
-                                              Awaitable[Optional[DeviceSession]]]] = None
+                                              Awaitable[Optional[DeviceSession]]]] = None,
+                 labels: LabelRedactor = NOOP,
                  ) -> None:
         self._session = session
         self._audit = audit
@@ -52,6 +54,10 @@ class Controller:
         # app so the agent always sees the current window. Disabled when the
         # operator pins a scope (non-empty package_scope).
         self._follow = follow_foreground
+        # What in-scope label text the MODEL may read (a11y/redact.py). Applied
+        # by the tool layer to everything it returns; acting/grounding and the
+        # audit trail keep the raw labels.
+        self.labels = labels
 
         pkg = package_scope[0] if package_scope else ""
         self._settle = session_default(pkg)

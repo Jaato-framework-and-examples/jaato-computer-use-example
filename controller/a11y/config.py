@@ -16,6 +16,8 @@ from typing import List, Optional
 
 import yaml
 
+from .redact import DEFAULT_CATEGORIES, LabelRedactor
+
 
 @dataclass
 class BridgeConfig:
@@ -33,6 +35,9 @@ class BridgeConfig:
     # Run simple exact operator commands (scroll / back / tap <label> …) locally,
     # without a model round-trip (a11y/fastpath.py).
     fast_path: bool = True
+    # Controller-side label redaction (a11y/redact.py): what in-scope text the
+    # model may read. Not part of the wire ``redaction`` dict sent to the device.
+    label_redactor: LabelRedactor = field(default_factory=LabelRedactor)
 
     @property
     def listen_url(self) -> str:
@@ -95,6 +100,11 @@ def load(workspace: str, scope_override: Optional[List[str]] = None) -> BridgeCo
         "maskPasswordNodes": bool(red.get("mask_password_nodes", True)),
         "extraMaskSelectors": list(red.get("extra_mask_selectors", [])),
     }
+    # ``redaction.labels``: categories of secret-looking label text to redact
+    # before it reaches the model. Omitted -> the defaults; [] -> off. An unknown
+    # category is a config error (fail loud).
+    labels = red.get("labels")
+    label_redactor = LabelRedactor(DEFAULT_CATEGORIES if labels is None else list(labels))
     loop = raw.get("loop", {})
     return BridgeConfig(
         host=listen.get("host", "0.0.0.0"),
@@ -109,4 +119,5 @@ def load(workspace: str, scope_override: Optional[List[str]] = None) -> BridgeCo
         settle_ceiling_s=float(loop.get("settle_ceiling_s", 12)),
         max_idle_turns=int(loop.get("max_idle_turns", 2)),
         fast_path=bool(loop.get("fast_path", True)),
+        label_redactor=label_redactor,
     )

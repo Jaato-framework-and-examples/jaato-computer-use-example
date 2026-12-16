@@ -27,6 +27,13 @@ screenshot:
 redaction:
   mask_password_nodes: true   # composite black over isPassword nodes pre-compression
   extra_mask_selectors: []
+  # Controller-side (never sent to the device): secret-looking spans in on-screen
+  # labels, window titles and acks are replaced with [redacted:<kind>] before the
+  # model sees them, and those nodes' pixels are blanked in the screenshot.
+  # Categories: secret (API keys/tokens), email, number (6+ digits: OTPs, phone,
+  # card numbers), url (off by default — browser tasks need the address bar).
+  # [] disables.
+  labels: [secret, email, number]
 
 loop:
   max_steps: 40

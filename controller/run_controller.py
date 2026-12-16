@@ -336,7 +336,8 @@ async def run(initial_task: Optional[str], socket: str,
 
             controller = Controller(session, audit, cfg.package_scope,
                                     cfg.screenshot_defaults, cfg.redaction, cfg.settle_ceiling_s,
-                                    follow_foreground=follow_foreground, reacquire=reacquire)
+                                    follow_foreground=follow_foreground, reacquire=reacquire,
+                                    labels=cfg.label_redactor)
             await controller.configure()
             await controller.first_observation()
             await client.register_client_tools(build_tools(controller))
@@ -396,14 +397,16 @@ async def run(initial_task: Optional[str], socket: str,
                 # the operator decides, and the model hears about it next turn.
                 logging.getLogger("a11y.fastpath").warning(
                     "fast path %r failed: %s", cmd.phrase, exc)
-                local_done.append((cmd.phrase, f"failed ({exc}); outcome unknown"))
+                local_done.append((cmd.phrase, controller.labels.clean(
+                    f"failed ({exc}); outcome unknown")))
                 emit(f"[local] {cmd.phrase} failed on the device ({exc}) — outcome "
                      "unknown; check the device before retrying")
                 return True
             if not outcome.handled:
                 emit(f"[local] {outcome.detail} — asking the agent")
                 return False
-            local_done.append((cmd.phrase, outcome.detail))
+            # The note goes to the model next turn, so redact it like any ack.
+            local_done.append((cmd.phrase, controller.labels.clean(outcome.detail)))
             emit(f"[local] {cmd.phrase} → {outcome.detail}")
             return True
 

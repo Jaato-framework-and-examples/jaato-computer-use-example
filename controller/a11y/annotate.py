@@ -9,12 +9,20 @@ presentation/policy concern.
 from __future__ import annotations
 
 import io
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
 from .device_session import Observation
 from .protocol import Node
+from .redact import LabelRedactor
+
+#: A redacted node's pixels are blanked only if it covers at most this share of
+#: the screen. A big container whose *description* matched (a WebView titled with
+#: a URL, say) can't be localised to where the text is drawn, and blanking it
+#: would hide the whole screen; its label is still redacted in the tree text.
+MASK_MAX_SCREEN_FRACTION = 0.25
+_MASK_FILL = "#3a3a3a"
 
 _MARK_BG = "#ff2d55"     # high-contrast marker fill
 _MARK_FG = "#ffffff"     # label text
@@ -43,13 +51,17 @@ def _visible(bounds: List[int], screen_w: int, screen_h: int) -> bool:
     return left < screen_w and right > 0 and top < screen_h and bottom > 0
 
 
-def set_of_marks(obs: Observation) -> bytes:
+def set_of_marks(obs: Observation, redactor: Optional[LabelRedactor] = None) -> bytes:
     """Return PNG bytes of the observation's frame with a numbered marker drawn
     at every *on-screen* actionable node (§5). Requires ``obs.image`` (a tree-only
     observe has nothing to annotate — the caller must not pass one here).
 
     The device already downsampled the frame, so bounds (screen px) are scaled
     by ``image_width / screen_width`` before drawing.
+
+    With a ``redactor``, every on-screen node whose label it would redact is
+    blanked first (see :func:`redacted_regions`), so the text dropped from the
+    tree isn't simply read off the pixels instead.
     """
     if obs.image is None:
         raise ValueError("set_of_marks requires a bundled screenshot")
@@ -59,6 +71,11 @@ def set_of_marks(obs: Observation) -> bytes:
     screen_h = int(obs.snapshot.screen.get("height") or (img.height / scale))
     draw = ImageDraw.Draw(img)
     font = _font(max(12, int(img.width / 45)))
+
+    if redactor is not None:
+        for left, top, right, bottom in redacted_regions(obs, redactor):
+            draw.rectangle((int(left * scale), int(top * scale),
+                            int(right * scale), int(bottom * scale)), fill=_MASK_FILL)
 
     for node in obs.snapshot.actionable_nodes():
         if _visible(node.bounds, screen_w, screen_h):
@@ -83,10 +100,34 @@ def _draw_marker(draw: ImageDraw.ImageDraw, node: Node, scale: float,
     draw.text((bx + pad, by + pad), label, fill=_MARK_FG, font=font)
 
 
-def tree_text(obs: Observation) -> str:
+def redacted_regions(obs: Observation, redactor: LabelRedactor) -> List[List[int]]:
+    """Screen-px bounds of the on-screen nodes whose text or description the
+    redactor would change, skipping any larger than
+    ``MASK_MAX_SCREEN_FRACTION`` of the screen (unlocalisable; see above)."""
+    if not redactor.enabled:
+        return []
+    snap = obs.snapshot
+    sw = int(snap.screen.get("width") or 0)
+    sh = int(snap.screen.get("height") or 0)
+    limit = MASK_MAX_SCREEN_FRACTION * sw * sh if (sw and sh) else None
+    out: List[List[int]] = []
+    for n in snap.nodes:
+        if sw and sh and not _visible(n.bounds, sw, sh):
+            continue
+        if not (redactor.redacts(n.text) or redactor.redacts(n.desc)):
+            continue
+        left, top, right, bottom = n.bounds
+        if limit is not None and (right - left) * (bottom - top) > limit:
+            continue
+        out.append(list(n.bounds))
+    return out
+
+
+def tree_text(obs: Observation, redactor: Optional[LabelRedactor] = None) -> str:
     """Render the pruned tree as compact text the model reads alongside the
     marked image: one line per node — ``ref``, id-or-class, label, bounds, flags.
-    This is the grounding vocabulary even when no image is available."""
+    This is the grounding vocabulary even when no image is available. With a
+    ``redactor``, secret-looking spans in labels are replaced (a11y/redact.py)."""
     snap = obs.snapshot
     sw = int(snap.screen.get("width") or 0)
     sh = int(snap.screen.get("height") or 0)
@@ -102,6 +143,8 @@ def tree_text(obs: Observation) -> str:
         ident = n.view_id or n.cls
         flags = _render_flags(n.flags)
         label = (n.text or n.desc or "").replace("\n", " ")
+        if redactor is not None:
+            label = redactor.clean(label)
         lines.append(f"[{n.ref}] {ident} {label!r} {n.bounds} <{flags}>")
     return "\n".join(lines)
 

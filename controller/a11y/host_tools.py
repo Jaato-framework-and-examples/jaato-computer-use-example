@@ -20,6 +20,7 @@ from typing import Any, Dict, List
 from . import annotate
 from .controller import Controller
 from .device_session import BridgeServer, DeviceSession
+from .redact import NOOP, LabelRedactor
 
 log = logging.getLogger("a11y.tools")
 
@@ -138,22 +139,24 @@ def screen_result(controller: Controller, ack: str) -> dict:
     text-only ack. ``image_data`` is a base64 STRING, not raw bytes: a client-tool
     result crosses the IPC as JSON, so bytes aren't serializable; the OpenAI-family
     converter accepts an already-base64 string directly (03/SDK ``_multimodal``)."""
+    labels = getattr(controller, "labels", None) or NOOP
+    ack = labels.clean(ack)
     obs = controller.pending_observation
     if obs is None:
         return {"result": ack}
-    result: Dict[str, Any] = {"result": f"{ack}\n\n{annotate.tree_text(obs)}"}
+    result: Dict[str, Any] = {"result": f"{ack}\n\n{annotate.tree_text(obs, labels)}"}
     if obs.image is not None:
         result.update({
             "_multimodal": True,
             "_multimodal_type": "image",
-            "image_data": base64.b64encode(annotate.set_of_marks(obs)).decode("ascii"),
+            "image_data": base64.b64encode(annotate.set_of_marks(obs, labels)).decode("ascii"),
             "mime_type": "image/png",
             "display_name": f"screen_v{obs.snapshot.version}.png",
         })
     return result
 
 
-def windows_text(data: dict) -> str:
+def windows_text(data: dict, labels: LabelRedactor = NOOP) -> str:
     """Render the ``windows`` verb result (Windows top-level windows) as a compact
     list the model reads: one line per window — hwnd id, title, program, and a
     FOREGROUND marker. Backs ``screen_windows`` and the first-turn desktop preamble
@@ -166,7 +169,9 @@ def windows_text(data: dict) -> str:
     for w in wins:
         ident = w.get("aumid") or w.get("exePath") or ""
         prog = ident.rsplit("\\", 1)[-1] if ident else "?"
-        title = (w.get("title") or "").replace("\n", " ")
+        # Titles are metadata (not scope-gated) but still text the model reads —
+        # a mail client's title carries the signed-in address, a terminal's the cwd.
+        title = labels.clean((w.get("title") or "").replace("\n", " "))
         fg = "  [FOREGROUND]" if w.get("foreground") else ""
         lines.append(f"  [{w.get('id')}] {title!r} — {prog}{fg}")
     return "\n".join(lines)
@@ -222,7 +227,8 @@ def build_tools(controller: Controller) -> List[Dict[str, Any]]:
     async def screen_windows(args: dict) -> dict:
         # Metadata query (non-scope-gated); doesn't change the screen, so it
         # returns just the window list, not a fresh set-of-marks bundle.
-        return {"result": windows_text(await controller.list_windows())}
+        return {"result": windows_text(await controller.list_windows(),
+                                       getattr(controller, "labels", None) or NOOP)}
 
     async def screen_start_menu(args: dict) -> dict:
         # GLOBAL START_MENU (Windows key) opens Start with search focused from any
