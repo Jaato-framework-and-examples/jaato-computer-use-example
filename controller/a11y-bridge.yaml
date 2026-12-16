@@ -35,6 +35,20 @@ redaction:
   # [] disables.
   labels: [secret, email, number]
 
+approval:
+  # Human approval for the MODEL's risky actions: the action pauses until you
+  # type y (allow once) or n / a note (refuse) in the console.
+  #   risky — taps/submits whose target looks irreversible or outward-facing
+  #           (send, pay, delete, sign out, allow, install …), an "OK"/"Yes" that
+  #           confirms such a thing, and taps on unidentifiable targets (default)
+  #   all   — every action that changes the device
+  #   off   — no approval
+  # Your own fast-path commands are never put back to you. With --once there is
+  # no console, so anything that needs approval is refused.
+  mode: risky
+  timeout_s: 120        # unanswered -> refused
+  extra_words: []       # more risky label words, e.g. [archive, merge]
+
 loop:
   max_steps: 40
   settle_ceiling_s: 12

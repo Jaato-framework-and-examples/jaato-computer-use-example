@@ -20,6 +20,7 @@ from typing import Awaitable, Callable, List, Optional
 import websockets
 
 from . import grounding
+from .approval import ApprovalBroker, Decision, Review, RiskPolicy, refusal_ack
 from .audit import AuditLog
 from .device_session import DeviceSession, Observation
 from .protocol import Action, Selector, SettleConfig
@@ -40,6 +41,8 @@ class Controller:
                  reacquire: Optional[Callable[[Optional[str]],
                                               Awaitable[Optional[DeviceSession]]]] = None,
                  labels: LabelRedactor = NOOP,
+                 policy: Optional[RiskPolicy] = None,
+                 approver: Optional[ApprovalBroker] = None,
                  ) -> None:
         self._session = session
         self._audit = audit
@@ -58,6 +61,10 @@ class Controller:
         # by the tool layer to everything it returns; acting/grounding and the
         # audit trail keep the raw labels.
         self.labels = labels
+        # Human approval for risky MODEL actions (a11y/approval.py). Both None ->
+        # no gate. A policy without an approver refuses whatever needs review.
+        self._policy = policy
+        self._approver = approver
 
         pkg = package_scope[0] if package_scope else ""
         self._settle = session_default(pkg)
@@ -229,10 +236,11 @@ class Controller:
         return self._acted_this_turn
 
     # -- action entry points (called by host tools) --------------------------
-    async def act_ref(self, ref: int, action: Action) -> str:
+    async def act_ref(self, ref: int, action: Action, review: bool = True) -> str:
         """Execute ``action`` against the set-of-marks ``ref`` on the current
         snapshot: ground the ref to a selector, act, settle, recover, re-observe.
-        Returns a compact ack for the model."""
+        Returns a compact ack for the model. ``review=False`` skips the approval
+        gate — only for the operator's own commands (the fast path)."""
         snap = self._session.current_snapshot
         if snap is None:
             return "no current snapshot — observation pending"
@@ -245,29 +253,48 @@ class Controller:
         # if the screen churns between observe and act, this resolves the same
         # node in the CURRENT tree instead of failing on a moved snapshotVersion.
         stable = grounding.to_selector(ref, snap, acting_immediately=False)
-        return await self._act_and_settle(selector, action, node.bounds, stable)
+        gate = None
+        if review and self._policy is not None:
+            if action.action == "CLICK":
+                gate = self._policy.tap(snap, node)
+            elif action.action == "IME_ENTER":
+                gate = self._policy.submit(snap, node)
+            else:
+                gate = self._policy.plain(f"{action.action.lower()} on {node.label!r} (ref {ref})")
+        return await self._act_and_settle(selector, action, node.bounds, stable, gate)
 
-    async def global_action(self, name: str) -> str:
+    async def global_action(self, name: str, review: bool = True) -> str:
         """Perform a GLOBAL action (BACK/HOME/RECENTS). No selector target."""
-        return await self._act_and_settle(Selector(), Action.global_(name), None)
+        gate = self._policy.plain(f"press {name}") if review and self._policy else None
+        return await self._act_and_settle(Selector(), Action.global_(name), None, gate=gate)
 
-    async def type_text(self, text: str) -> str:
+    async def type_text(self, text: str, review: bool = True) -> str:
         """Focus-directed text input (Windows TYPE_TEXT). No selector target — the
         device types into whatever holds keyboard focus."""
-        return await self._act_and_settle(Selector(), Action.type_text(text), None)
+        gate = (self._policy.plain(f"type {len(text)} characters into the focused element")
+                if review and self._policy else None)
+        return await self._act_and_settle(Selector(), Action.type_text(text), None, gate=gate)
 
-    async def press_key(self, key: str) -> str:
+    async def press_key(self, key: str, review: bool = True) -> str:
         """Focus-directed key press (Windows PRESS_KEY, e.g. ENTER). No target."""
-        return await self._act_and_settle(Selector(), Action.press_key(key), None)
+        gate = None
+        if review and self._policy is not None:
+            gate = (self._policy.enter(self._session.current_snapshot) if key == "ENTER"
+                    else self._policy.plain(f"press {key}"))
+        return await self._act_and_settle(Selector(), Action.press_key(key), None, gate=gate)
 
-    async def gesture(self, path: List[List[int]], duration_ms: int) -> str:
+    async def gesture(self, path: List[List[int]], duration_ms: int, review: bool = True) -> str:
         """Raw gesture escape hatch (a swipe/tap by coordinate)."""
         xs = [p[0] for p in path]
         ys = [p[1] for p in path]
         bounds = [min(xs), min(ys), max(xs), max(ys)]
         action = (Action.gesture_tap(path[0][0], path[0][1], duration_ms)
                   if len(path) == 1 else Action.gesture_swipe(path, duration_ms))
-        return await self._act_and_settle(Selector(bounds=bounds), action, None)
+        gate = None
+        if review and self._policy is not None:
+            gate = (self._policy.point(self._session.current_snapshot, path[0][0], path[0][1])
+                    if len(path) == 1 else self._policy.plain("swipe"))
+        return await self._act_and_settle(Selector(bounds=bounds), action, None, gate=gate)
 
     async def wait(self) -> str:
         """Wait for the UI to settle without acting (waitForSettle), then
@@ -289,7 +316,8 @@ class Controller:
     # -- internals -----------------------------------------------------------
     async def _act_and_settle(self, selector: Selector, action: Action,
                               node_bounds: Optional[List[int]],
-                              stable_selector: Optional[Selector] = None) -> str:
+                              stable_selector: Optional[Selector] = None,
+                              gate: Optional[Review] = None) -> str:
         """Serialize every device act through one lock, so a MODEL-batched turn
         (``parallel_tools``) runs its actions one at a time, in the order the model
         emitted them. The SDK dispatches each host-tool call as its own task
@@ -299,12 +327,41 @@ class Controller:
         order. No orchestration lives in a command — the lock only serializes the
         model's own primitives (the launch/close sequences the model composes)."""
         async with self._act_lock:
+            if gate is not None:
+                # Ask INSIDE the lock: a batched turn's later actions wait behind
+                # this one's approval, so a refusal can't be overtaken by them.
+                decision = (await self._approver.request(gate) if self._approver is not None
+                            else Decision(False, "no approver is configured"))
+                if not decision.approved:
+                    log.info("refused: %s (%s)", gate.summary, decision.note)
+                    self._audit_refusal(selector, action, gate, decision.note)
+                    return refusal_ack(gate, decision)
+                # Approved for THIS target as shown. No re-resolution: if the screen
+                # moved while the operator was deciding, fail rather than act on
+                # something they didn't see. A ref-bound act is checked by the
+                # device (STALE); a ref-less one (raw tap, Enter) is checked here.
+                if gate.recheck is not None:
+                    obs = await self._reobserve()
+                    if not gate.recheck(obs.snapshot):
+                        return ("action not applied: the screen changed while waiting "
+                                "for approval; look again and, if still needed, try "
+                                "again — it will be put to the operator again")
+                return await self._act_and_settle_locked(
+                    selector, action, node_bounds, None, approved=True)
             return await self._act_and_settle_locked(
                 selector, action, node_bounds, stable_selector)
 
+    def _audit_refusal(self, selector: Selector, action: Action, gate: Review,
+                       note: str) -> None:
+        cur = self._session.current_snapshot
+        version = cur.version if cur else 0
+        if self._audit is not None:
+            self._audit.record(selector, action, version, version, f"refused: {note}")
+
     async def _act_and_settle_locked(self, selector: Selector, action: Action,
                                      node_bounds: Optional[List[int]],
-                                     stable_selector: Optional[Selector] = None) -> str:
+                                     stable_selector: Optional[Selector] = None,
+                                     approved: bool = False) -> str:
         """The core cycle (03 §3): act, await settle (with recovery), adapt the
         settle policy from the outcome, re-observe, audit, and return an ack."""
         self._acted_this_turn = True
@@ -330,6 +387,15 @@ class Controller:
                 except DeviceError as exc2:
                     await self._reobserve()
                     return f"action not applied (STALE; retry {exc2.code}); screen refreshed"
+            elif approved:
+                # No fallback retarget (STALE re-resolve, gesture-at-bounds) for an
+                # approved action: the approval covered that target only.
+                await self._reobserve()
+                if exc.code == ErrorCode.STALE:
+                    return ("action not applied: the screen changed while waiting for "
+                            "approval (STALE); look again and, if still needed, try "
+                            "again — it will be put to the operator again")
+                return f"action not applied ({exc.code}); screen refreshed"
             else:
                 rec = grounding.describe_recovery(exc, node_bounds, action)
                 if rec.next == "retry" and rec.selector and rec.action:

@@ -230,9 +230,9 @@ async def execute(cmd: Command, controller) -> Outcome:
     against what is on screen NOW — not a snapshot from the last model turn
     (the operator may have touched the device since)."""
     if cmd.kind == "global":
-        return Outcome(True, await controller.global_action(cmd.arg))
+        return Outcome(True, await controller.global_action(cmd.arg, review=False))
     if cmd.kind == "key":
-        return Outcome(True, await controller.press_key(cmd.arg))
+        return Outcome(True, await controller.press_key(cmd.arg, review=False))
 
     obs = await controller.first_observation()
     snap = obs.snapshot
@@ -240,12 +240,14 @@ async def execute(cmd: Command, controller) -> Outcome:
         node, why = scroll_target(snap, cmd.arg)
         if node is None:
             return Outcome(False, why)
-        return Outcome(True, await controller.act_ref(node.ref, Action.scroll_dir(cmd.arg)))
+        return Outcome(True, await controller.act_ref(node.ref, Action.scroll_dir(cmd.arg),
+                                                      review=False))
     if cmd.kind == "tap":
         node, why = tap_target(snap, cmd.arg)
         if node is None:
             return Outcome(False, why)
-        return Outcome(True, await controller.act_ref(node.ref, Action.click()))
+        # The operator typed this command, so it is not put back to them.
+        return Outcome(True, await controller.act_ref(node.ref, Action.click(), review=False))
     raise ValueError(f"unknown fast-path command kind {cmd.kind!r}")
 
 

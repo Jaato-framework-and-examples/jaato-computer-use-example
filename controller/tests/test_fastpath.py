@@ -129,15 +129,18 @@ class _FakeController:
         self.calls.append(("observe",))
         return SimpleNamespace(snapshot=self._snap)
 
-    async def global_action(self, name):
+    async def global_action(self, name, review=True):
+        assert review is False, "fast path must bypass approval"
         self.calls.append(("global", name))
         return f"GLOBAL {name} ok"
 
-    async def press_key(self, key):
+    async def press_key(self, key, review=True):
+        assert review is False, "fast path must bypass approval"
         self.calls.append(("key", key))
         return f"PRESS_KEY {key} ok"
 
-    async def act_ref(self, ref, action):
+    async def act_ref(self, ref, action, review=True):
+        assert review is False, "fast path must bypass approval"
         self.calls.append(("act", ref, action.action))
         return f"{action.action} ref {ref} ok"
 

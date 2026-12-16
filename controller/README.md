@@ -59,6 +59,7 @@ set-of-marks (`annotate.py`), settle authoring + adaptive tuning
 | `a11y/host_tools.py` | the `screen.*` tool surface (03 §8) |
 | `a11y/fastpath.py` | local fast path: simple operator commands run without the model |
 | `a11y/redact.py` | label redaction: secret-looking text kept from the model |
+| `a11y/approval.py` | human approval for the model's risky actions |
 | `a11y/config.py` | loads `a11y-bridge.yaml` (workspace root) |
 | `run_controller.py` | entrypoint: listener + jaato client + loop |
 
@@ -157,6 +158,51 @@ Limits: it is pattern-based, so text that doesn't look like a secret passes
 through. A redacted node covering more than a quarter of the screen (e.g. a
 WebView whose description matched) keeps its pixels, because the text can't be
 located inside it; its label is still redacted in the tree.
+
+### Approving risky actions
+
+The model can be steered by what is on screen (a web page, a message) as easily
+as by you. So when it asks for an action that looks irreversible or
+outward-facing, the action pauses and the console asks you:
+
+```
+[approval needed] the agent wants to tap 'Send' (ref 12) — its label contains 'send'.
+Type y to allow once, n to refuse, or anything else to refuse with that as feedback.
+```
+
+- **`y`** allows that one action. **`n`**, no answer within `timeout_s`, or quitting
+  refuses it. Any other text refuses it and goes to the agent as your feedback
+  ("no, reply to Sam instead"), passed through label redaction first.
+- **What counts as risky** (mode `risky`, the default):
+  - A tap whose target, or a label inside it, contains a word like *send, pay, buy,
+    order, delete, remove, uninstall, reset, discard, sign out, allow, accept,
+    install, share, post, call*. Add your own with `approval.extra_words`.
+  - An *OK / Yes / Continue / Proceed* that confirms such a thing elsewhere on
+    screen ("Delete 3 photos?").
+  - Submitting a field that isn't a search (a chat box's submit is a send).
+  - Unknown targets: a raw-coordinate tap on nothing identifiable, or Enter with
+    nothing focused.
+  - Mode `all` asks about every action that changes the device; `off` asks about
+    nothing.
+- **It holds against the model:**
+  - Only your console answers, and nothing in a tool call can mark an action
+    approved.
+  - The question is asked inside the act lock, so actions the model batched after
+    it wait their turn.
+  - An approval covers the exact target you were shown. If the screen moved while
+    you decided, the act fails as STALE instead of being re-resolved, and the agent
+    has to ask again.
+  - The agent is told not to retry a refused action or reach the same result
+    another way.
+- **Your own fast-path commands** are not put back to you.
+- **With `--once`** there is no console, so anything that needs approval is refused.
+- Refusals are recorded in the audit log (`settled_reason: "refused: …"`).
+- **Settings:** the `approval` block in `a11y-bridge.yaml` (`mode`, `timeout_s`,
+  `extra_words`), or `--approval risky|all|off`.
+
+Classification is label-based, so a risky control with a bland label ("Next" at
+the end of a checkout flow) won't trigger it. Use `--approval all` when the stakes
+call for it.
 
 Lines typed while the agent is working still steer the running turn. Disable the
 fast path with `--no-fast-path` or `loop.fast_path: false` in `a11y-bridge.yaml`.

@@ -16,6 +16,7 @@ from typing import List, Optional
 
 import yaml
 
+from .approval import MODES as APPROVAL_MODES
 from .redact import DEFAULT_CATEGORIES, LabelRedactor
 
 
@@ -38,6 +39,10 @@ class BridgeConfig:
     # Controller-side label redaction (a11y/redact.py): what in-scope text the
     # model may read. Not part of the wire ``redaction`` dict sent to the device.
     label_redactor: LabelRedactor = field(default_factory=LabelRedactor)
+    # Human approval for risky model actions (a11y/approval.py).
+    approval_mode: str = "risky"
+    approval_timeout_s: float = 120.0
+    approval_extra_words: List[str] = field(default_factory=list)
 
     @property
     def listen_url(self) -> str:
@@ -105,6 +110,11 @@ def load(workspace: str, scope_override: Optional[List[str]] = None) -> BridgeCo
     # category is a config error (fail loud).
     labels = red.get("labels")
     label_redactor = LabelRedactor(DEFAULT_CATEGORIES if labels is None else list(labels))
+    appr = raw.get("approval", {}) or {}
+    approval_mode = str(appr.get("mode", "risky"))
+    if approval_mode not in APPROVAL_MODES:
+        raise ValueError(f"approval.mode={approval_mode!r}; expected one of "
+                         f"{list(APPROVAL_MODES)}")
     loop = raw.get("loop", {})
     return BridgeConfig(
         host=listen.get("host", "0.0.0.0"),
@@ -120,4 +130,7 @@ def load(workspace: str, scope_override: Optional[List[str]] = None) -> BridgeCo
         max_idle_turns=int(loop.get("max_idle_turns", 2)),
         fast_path=bool(loop.get("fast_path", True)),
         label_redactor=label_redactor,
+        approval_mode=approval_mode,
+        approval_timeout_s=float(appr.get("timeout_s", 120)),
+        approval_extra_words=[str(w) for w in appr.get("extra_words", [])],
     )

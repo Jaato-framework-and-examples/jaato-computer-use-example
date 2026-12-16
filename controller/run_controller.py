@@ -55,6 +55,7 @@ from prompt_toolkit import HTML
 from jaato_sdk import ClientType, EventType, IPCClient
 
 from a11y import config, fastpath
+from a11y.approval import ApprovalBroker, RiskPolicy
 from a11y.console import SteerConsole
 from a11y.audit import AuditLog
 from a11y.controller import Controller
@@ -76,8 +77,11 @@ PERSONA = "a11y-operator"
 
 # --- operator input ---------------------------------------------------------
 
-def _toolbar(turn_active: dict):
+def _toolbar(turn_active: dict, approvals: Optional["ApprovalBroker"] = None):
     """State-reflecting bottom bar text (re-evaluated on every render)."""
+    if approvals is not None and approvals.pending:
+        return HTML(" <b>⚠ approval needed</b> — <i>y</i> allows once, "
+                    "<i>n</i> refuses, any other text refuses with feedback ")
     if turn_active["on"]:
         return HTML(" <b>⏳ agent working</b> — type to steer → "
                     "<i>Enter injects into the running turn</i> ")
@@ -85,9 +89,14 @@ def _toolbar(turn_active: dict):
 
 
 async def _route_lines(console: SteerConsole, client, steer_queue: "asyncio.Queue[str]",
-                       turn_active: dict, quit_event: asyncio.Event) -> None:
-    """Drain each line the console submits and route it by whether a turn is in
-    flight (``turn_active["on"]``):
+                       turn_active: dict, quit_event: asyncio.Event,
+                       approvals: Optional[ApprovalBroker] = None) -> None:
+    """Drain each line the console submits and route it:
+
+    - **an approval is open** -> it answers that question (``approvals.answer``);
+      it is never injected, so the model can't read it as steering first.
+
+    otherwise by whether a turn is in flight (``turn_active["on"]``):
 
     - **turn in flight** -> ``client.inject_prompt(line, source_type="user")``:
       steered INTO the running turn (USER priority; the runner drains it at the
@@ -101,6 +110,8 @@ async def _route_lines(console: SteerConsole, client, steer_queue: "asyncio.Queu
         line = await _next_line(console.line_queue, quit_event)
         if line is None:  # quit
             return
+        if approvals is not None and approvals.answer(line):
+            continue
         if turn_active["on"]:
             try:
                 await client.inject_prompt(line, source_type="user")
@@ -132,9 +143,11 @@ def _drain(q: "asyncio.Queue[str]") -> List[str]:
 # --- main loop --------------------------------------------------------------
 
 async def run(initial_task: Optional[str], socket: str,
-              scope: Optional[list], once: bool, fast_path: bool = True) -> int:
+              scope: Optional[list], once: bool, fast_path: bool = True,
+              approval_mode: Optional[str] = None) -> int:
     cfg = config.load(WORKSPACE, scope_override=scope)
     fast_path = fast_path and cfg.fast_path
+    policy = RiskPolicy(approval_mode or cfg.approval_mode, cfg.approval_extra_words)
 
     steer_queue: "asyncio.Queue[str]" = asyncio.Queue()
     quit_event = asyncio.Event()
@@ -144,7 +157,10 @@ async def run(initial_task: Optional[str], socket: str,
     # Full-screen console (interactive only): output scrolls above a pinned you>
     # input + state toolbar. Started now so setup/"waiting for device" render live.
     # --once is non-interactive: no console, output falls back to plain print.
-    console = SteerConsole(lambda: _toolbar(turn_active), quit_event) if not once else None
+    # Filled in right below (it needs emit); the toolbar reads it lazily.
+    approvals_ref: dict = {"broker": None}
+    console = (SteerConsole(lambda: _toolbar(turn_active, approvals_ref["broker"]), quit_event)
+               if not once else None)
     app_task = asyncio.ensure_future(console.run()) if console is not None else None
     consumer_task: Optional["asyncio.Future"] = None
 
@@ -156,6 +172,13 @@ async def run(initial_task: Optional[str], socket: str,
             console.write(text, end=end)
         else:
             print(text, end=end, flush=True)
+
+    # Human approval for risky model actions. Without a console (--once) there is
+    # no one to ask, so the broker refuses anything that needs approval.
+    approvals = ApprovalBroker(emit, timeout_s=cfg.approval_timeout_s,
+                               interactive=console is not None,
+                               redact=cfg.label_redactor.clean)
+    approvals_ref["broker"] = approvals
 
     def on_registry_change(session, present: bool) -> None:
         # Devices advertise in the BACKGROUND (the loop no longer blocks on one), so
@@ -191,7 +214,8 @@ async def run(initial_task: Optional[str], socket: str,
 
         if console is not None:
             consumer_task = asyncio.ensure_future(
-                _route_lines(console, client, steer_queue, turn_active, quit_event))
+                _route_lines(console, client, steer_queue, turn_active, quit_event,
+                             approvals))
 
         # --- per-turn event state -------------------------------------------
         # ONE model session for the whole run. The observation now rides in TOOL
@@ -337,7 +361,8 @@ async def run(initial_task: Optional[str], socket: str,
             controller = Controller(session, audit, cfg.package_scope,
                                     cfg.screenshot_defaults, cfg.redaction, cfg.settle_ceiling_s,
                                     follow_foreground=follow_foreground, reacquire=reacquire,
-                                    labels=cfg.label_redactor)
+                                    labels=cfg.label_redactor,
+                                    policy=policy, approver=approvals)
             await controller.configure()
             await controller.first_observation()
             await client.register_client_tools(build_tools(controller))
@@ -345,7 +370,8 @@ async def run(initial_task: Optional[str], socket: str,
             just_connected["on"] = True
             emit(f"[bridge] connected: {device_id} (platform "
                  f"{controller.platform or '<undeclared>'}; scope "
-                 f"{'follow-foreground' if follow_foreground else cfg.package_scope})")
+                 f"{'follow-foreground' if follow_foreground else cfg.package_scope}; "
+                 f"approval {policy.mode})")
             return controller
 
         # Selection tools first — registered BEFORE create_session so the buffer
@@ -463,6 +489,7 @@ async def run(initial_task: Optional[str], socket: str,
                 emit("[turn done — your turn (type an instruction or /quit)]")
     finally:
         quit_event.set()
+        approvals.cancel()
         if consumer_task is not None:
             consumer_task.cancel()
         if console is not None:
@@ -488,6 +515,9 @@ def main() -> int:
                     help="run the single goal to completion and exit (no interactive steering)")
     ap.add_argument("--no-fast-path", action="store_true",
                     help="send every line to the model (disable local simple commands)")
+    ap.add_argument("--approval", choices=["risky", "all", "off"], default=None,
+                    help="which model actions wait for your y/n in the console "
+                         "(default: approval.mode in a11y-bridge.yaml, else risky)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     if args.once and not args.goal:
@@ -505,7 +535,8 @@ def main() -> int:
         handlers=[logging.FileHandler(logpath)])
     print(f"logs → {logpath}")
     return asyncio.run(run(args.goal, args.socket, args.scope, args.once,
-                           fast_path=not args.no_fast_path))
+                           fast_path=not args.no_fast_path,
+                           approval_mode=args.approval))
 
 
 if __name__ == "__main__":
