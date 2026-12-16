@@ -17,7 +17,7 @@ from typing import List, Optional
 import yaml
 
 from .approval import MODES as APPROVAL_MODES
-from .redact import DEFAULT_CATEGORIES, LabelRedactor
+from .redact import DEFAULT_CATEGORIES, DETECTORS, LabelRedactor
 
 
 @dataclass
@@ -36,9 +36,12 @@ class BridgeConfig:
     # Run simple exact operator commands (scroll / back / tap <label> …) locally,
     # without a model round-trip (a11y/fastpath.py).
     fast_path: bool = True
-    # Controller-side label redaction (a11y/redact.py): what in-scope text the
-    # model may read. Not part of the wire ``redaction`` dict sent to the device.
-    label_redactor: LabelRedactor = field(default_factory=LabelRedactor)
+    # Controller-side label redaction (a11y/redact.py): which detector decides
+    # what on-screen text is sensitive (auto | premium | patterns | off), and the
+    # built-in pattern categories. Built at startup by ``redact.build`` (premium
+    # loads a spaCy model, so not here). Not part of the wire ``redaction`` dict.
+    label_detector: str = "auto"
+    label_categories: tuple = DEFAULT_CATEGORIES
     # Human approval for risky model actions (a11y/approval.py).
     approval_mode: str = "risky"
     approval_timeout_s: float = 120.0
@@ -105,11 +108,17 @@ def load(workspace: str, scope_override: Optional[List[str]] = None) -> BridgeCo
         "maskPasswordNodes": bool(red.get("mask_password_nodes", True)),
         "extraMaskSelectors": list(red.get("extra_mask_selectors", [])),
     }
-    # ``redaction.labels``: categories of secret-looking label text to redact
-    # before it reaches the model. Omitted -> the defaults; [] -> off. An unknown
-    # category is a config error (fail loud).
+    # ``redaction.detector`` picks who decides what on-screen text is sensitive;
+    # ``redaction.labels`` are the built-in pattern categories (used without
+    # jaato-premium). Omitted -> the defaults; labels [] -> patterns find nothing.
+    # Unknown values are config errors (fail loud).
+    label_detector = str(red.get("detector", "auto"))
+    if label_detector not in DETECTORS:
+        raise ValueError(f"redaction.detector={label_detector!r}; expected one of "
+                         f"{list(DETECTORS)}")
     labels = red.get("labels")
-    label_redactor = LabelRedactor(DEFAULT_CATEGORIES if labels is None else list(labels))
+    label_categories = LabelRedactor(
+        DEFAULT_CATEGORIES if labels is None else list(labels)).categories
     appr = raw.get("approval", {}) or {}
     approval_mode = str(appr.get("mode", "risky"))
     if approval_mode not in APPROVAL_MODES:
@@ -129,7 +138,8 @@ def load(workspace: str, scope_override: Optional[List[str]] = None) -> BridgeCo
         settle_ceiling_s=float(loop.get("settle_ceiling_s", 12)),
         max_idle_turns=int(loop.get("max_idle_turns", 2)),
         fast_path=bool(loop.get("fast_path", True)),
-        label_redactor=label_redactor,
+        label_detector=label_detector,
+        label_categories=label_categories,
         approval_mode=approval_mode,
         approval_timeout_s=float(appr.get("timeout_s", 120)),
         approval_extra_words=[str(w) for w in appr.get("extra_words", [])],

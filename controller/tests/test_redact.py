@@ -1,7 +1,6 @@
 """Label redaction (a11y/redact.py) and every place it is applied before text
 reaches the model: tree text, set-of-marks pixels, acks, window titles, config."""
 import io
-import textwrap
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +10,8 @@ from a11y import annotate, config
 from a11y.device_session import Observation
 from a11y.host_tools import screen_result, windows_text
 from a11y.protocol import Node, Snapshot
-from a11y.redact import NOOP, LabelRedactor
+from a11y import redact
+from a11y.redact import DEFAULT_CATEGORIES as DEFAULT, NOOP, LabelRedactor, PremiumDetector
 
 R = LabelRedactor()  # defaults: secret, email, number
 
@@ -106,20 +106,106 @@ def test_windows_text_redacts_titles():
 # --- config -----------------------------------------------------------------------
 
 def _load(tmp_path, redaction_yaml):
-    (tmp_path / "a11y-bridge.yaml").write_text(textwrap.dedent(f"""
-        listen: {{unsafe_no_auth: true}}
-        redaction:
-        {textwrap.indent(redaction_yaml, '  ')}
-    """))
+    body = "".join(f"  {line}\n" for line in redaction_yaml.splitlines())
+    (tmp_path / "a11y-bridge.yaml").write_text(
+        "listen: {unsafe_no_auth: true}\nredaction:\n" + body)
     return config.load(str(tmp_path))
 
 
-def test_config_defaults_custom_and_off(tmp_path):
-    assert _load(tmp_path, "mask_password_nodes: true").label_redactor.categories == \
-        ("email", "secret", "number")
-    assert _load(tmp_path, "labels: [url]").label_redactor.categories == ("url",)
-    assert not _load(tmp_path, "labels: []").label_redactor.enabled
+def test_config_detector_and_categories(tmp_path):
+    c = _load(tmp_path, "mask_password_nodes: true")
+    assert (c.label_detector, c.label_categories) == ("auto", ("email", "secret", "number"))
+    c = _load(tmp_path, "detector: patterns\nlabels: [url]")
+    assert (c.label_detector, c.label_categories) == ("patterns", ("url",))
+    assert _load(tmp_path, "labels: []").label_categories == ()
     with pytest.raises(ValueError):
         _load(tmp_path, "labels: [bogus]")
+    with pytest.raises(ValueError):
+        _load(tmp_path, "detector: maybe")
     # Never leaks into the wire redaction dict sent to the device.
-    assert "labels" not in _load(tmp_path, "labels: [url]").redaction
+    wire = _load(tmp_path, "detector: patterns\nlabels: [url]").redaction
+    assert "labels" not in wire and "detector" not in wire
+
+
+# --- mode selection: premium vs built-in patterns --------------------------------
+
+def _fake_premium(seen):
+    def factory(workspace, env):
+        seen.append(env)
+        return PremiumDetector(lambda text: "Navarro" in text or "482913" in text, "fake")
+    return factory
+
+
+def test_auto_uses_premium_when_installed_and_enabled(tmp_path):
+    seen = []
+    d = redact.build("auto", DEFAULT, str(tmp_path), environ={},
+                     premium_factory=_fake_premium(seen), installed=lambda: True)
+    assert d.mode == "premium" and len(seen) == 1
+
+
+def test_auto_falls_back_to_patterns(tmp_path):
+    seen = []
+    d = redact.build("auto", DEFAULT, str(tmp_path), environ={},
+                     premium_factory=_fake_premium(seen), installed=lambda: False)
+    assert d.mode == "patterns" and seen == []
+    (tmp_path / ".env").write_text("JAATO_REDACTION_ENABLED=false\n")
+    d = redact.build("auto", DEFAULT, str(tmp_path), environ={},
+                     premium_factory=_fake_premium(seen), installed=lambda: True)
+    assert d.mode == "patterns" and seen == []      # installed but switched off
+
+
+def test_premium_required_fails_loud(tmp_path):
+    with pytest.raises(RuntimeError, match="not installed"):
+        redact.build("premium", DEFAULT, str(tmp_path), environ={}, installed=lambda: False)
+    with pytest.raises(RuntimeError, match="turns pseudonymization off"):
+        redact.build("premium", DEFAULT, str(tmp_path),
+                     environ={"JAATO_REDACTION_ENABLED": "off"}, installed=lambda: True)
+
+
+def test_premium_build_errors_propagate(tmp_path):
+    def broken(workspace, env):
+        raise RuntimeError("spaCy model en_core_web_lg is not installed")
+    with pytest.raises(RuntimeError, match="spaCy"):
+        redact.build("auto", DEFAULT, str(tmp_path), environ={},
+                     premium_factory=broken, installed=lambda: True)
+
+
+def test_patterns_and_off_never_touch_premium(tmp_path):
+    boom = lambda *a: (_ for _ in ()).throw(AssertionError("premium consulted"))  # noqa: E731
+    assert redact.build("patterns", DEFAULT, str(tmp_path), premium_factory=boom,
+                        installed=boom).mode == "patterns"
+    assert not redact.build("off", DEFAULT, str(tmp_path), premium_factory=boom,
+                            installed=boom).enabled
+
+
+def test_session_env_precedence_profile_over_dotenv_over_process(tmp_path):
+    (tmp_path / ".env").write_text('# c\nexport A="dotenv"\nB=dotenv\n')
+    prof = tmp_path / "p.yaml"
+    prof.write_text("env:\n  A: profile\n")
+    env = redact.session_env(str(tmp_path), str(prof), environ={"A": "proc", "B": "proc", "C": "proc"})
+    assert (env["A"], env["B"], env["C"]) == ("profile", "dotenv", "proc")
+
+
+# --- premium mode: text left to the daemon, pixels blanked by its analyzer --------
+
+def test_premium_leaves_text_alone_but_blanks_what_it_detects():
+    d = PremiumDetector(lambda text: "Navarro" in text, "fake")
+    name = Node(1, "TextView", [60, 60, 90, 70], [], text="From Lucía Navarro")
+    plain = Node(2, "TextView", [60, 80, 90, 90], [], text="Settings")
+    obs = _obs([name, plain])
+    assert "From Lucía Navarro" in annotate.tree_text(obs, d)       # daemon's job
+    img = Image.open(io.BytesIO(annotate.set_of_marks(obs, d))).convert("RGB")
+    assert img.getpixel((75, 65)) != (255, 255, 255)                 # blanked
+    assert img.getpixel((75, 85)) == (255, 255, 255)
+    ctl = SimpleNamespace(labels=d, pending_observation=None)
+    assert screen_result(ctl, "CLICK on text=From Lucía Navarro")["result"] == \
+        "CLICK on text=From Lucía Navarro"
+
+
+def test_premium_detector_caches_per_label():
+    calls = []
+    d = PremiumDetector(lambda text: calls.append(text) or False)
+    for _ in range(3):
+        d.redacts("Wi-Fi")
+    assert calls == ["Wi-Fi"]
+    assert not d.redacts("") and not d.redacts(None) and calls == ["Wi-Fi"]

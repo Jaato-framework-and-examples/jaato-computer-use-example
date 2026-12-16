@@ -54,7 +54,7 @@ from prompt_toolkit import HTML
 
 from jaato_sdk import ClientType, EventType, IPCClient
 
-from a11y import config, fastpath
+from a11y import config, fastpath, redact
 from a11y.approval import ApprovalBroker, RiskPolicy
 from a11y.console import SteerConsole
 from a11y.audit import AuditLog
@@ -148,6 +148,18 @@ async def run(initial_task: Optional[str], socket: str,
     cfg = config.load(WORKSPACE, scope_override=scope)
     fast_path = fast_path and cfg.fast_path
     policy = RiskPolicy(approval_mode or cfg.approval_mode, cfg.approval_extra_words)
+    # Label redaction: premium's analyzer (screenshot regions; the daemon does the
+    # text) or the built-in patterns (text + regions). Built before anything else
+    # so a premium misconfiguration stops the run instead of leaking (a session
+    # would be refused for the same reason).
+    try:
+        labels = redact.build(cfg.label_detector, cfg.label_categories, WORKSPACE,
+                              os.path.join(WORKSPACE, ".jaato", "profiles", f"{PROFILE}.yaml"))
+    except Exception as exc:  # premium chosen/active but unusable: fail closed
+        print(f"[redaction] cannot start: {exc}\n"
+              "  Fix it (see `jaato-scaffold explain pseudonymization`), or set "
+              "JAATO_REDACTION_ENABLED=false / redaction.detector: patterns.", flush=True)
+        return 1
 
     steer_queue: "asyncio.Queue[str]" = asyncio.Queue()
     quit_event = asyncio.Event()
@@ -177,7 +189,7 @@ async def run(initial_task: Optional[str], socket: str,
     # no one to ask, so the broker refuses anything that needs approval.
     approvals = ApprovalBroker(emit, timeout_s=cfg.approval_timeout_s,
                                interactive=console is not None,
-                               redact=cfg.label_redactor.clean)
+                               redact=labels.clean)
     approvals_ref["broker"] = approvals
 
     def on_registry_change(session, present: bool) -> None:
@@ -197,6 +209,7 @@ async def run(initial_task: Optional[str], socket: str,
     if cfg.unsafe_no_auth:
         logging.getLogger("a11y").warning("running with unsafe_no_auth — dev/loopback only")
     emit(f"[bridge] listening on {cfg.listen_url} — point the device app's Daemon URL here")
+    emit(f"[redaction] {labels.describe()}")
 
     client = IPCClient(
         socket,
@@ -361,7 +374,7 @@ async def run(initial_task: Optional[str], socket: str,
             controller = Controller(session, audit, cfg.package_scope,
                                     cfg.screenshot_defaults, cfg.redaction, cfg.settle_ceiling_s,
                                     follow_foreground=follow_foreground, reacquire=reacquire,
-                                    labels=cfg.label_redactor,
+                                    labels=labels,
                                     policy=policy, approver=approvals)
             await controller.configure()
             await controller.first_observation()

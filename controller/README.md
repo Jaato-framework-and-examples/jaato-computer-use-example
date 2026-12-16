@@ -58,7 +58,7 @@ set-of-marks (`annotate.py`), settle authoring + adaptive tuning
 | `a11y/controller.py` | the act→settle→reobserve cycle + loop state |
 | `a11y/host_tools.py` | the `screen.*` tool surface (03 §8) |
 | `a11y/fastpath.py` | local fast path: simple operator commands run without the model |
-| `a11y/redact.py` | label redaction: secret-looking text kept from the model |
+| `a11y/redact.py` | label redaction: jaato-premium's analyzer or built-in patterns decide what on-screen text the model doesn't see |
 | `a11y/approval.py` | human approval for the model's risky actions |
 | `a11y/config.py` | loads `a11y-bridge.yaml` (workspace root) |
 | `run_controller.py` | entrypoint: listener + jaato client + loop |
@@ -134,30 +134,58 @@ model. The model is told what ran locally at the start of its next turn.
 ### Label redaction
 
 `packageScope` decides *which* apps the model may see; label redaction decides
-what text from an in-scope app it reads. Before anything goes to the model, spans
-that look like secrets are replaced with `[redacted:<kind>]`. This covers node
-labels in the tree, action acks, Windows window titles and fast-path notes. The
-node's pixels are also blanked in the set-of-marks screenshot, so the text can't
-be read off the image instead.
+what text from an in-scope app it reads. That text reaches the model in two
+forms, and each has an owner:
 
-| category | matches |
-|---|---|
-| `secret` | `sk-…`, `ghp_…`, `xoxb-…`, `AKIA…`, `Bearer …`, long letter+digit tokens |
-| `email` | email addresses |
-| `number` | 6+ digits, optionally space/dash separated: one-time codes, phone, card and account numbers (ISO dates excepted) |
-| `url` | `http(s)://…`, `www.…` (**off by default**: browser tasks need the address bar) |
+| | with **jaato-premium** (pseudonymization) | without |
+|---|---|---|
+| **text**: tree, acks, window titles, fast-path notes | the **daemon** swaps sensitive values for reversible placeholders (`<PERSON_1>`), detected by Presidio + spaCy NER | the controller's built-in patterns replace matches with `[redacted:<kind>]` |
+| **pixels** of the set-of-marks screenshot | the controller blanks the nodes **premium's own analyzer** flags (premium never touches image bytes) | the controller blanks the nodes the patterns flag |
 
-Only the matching span is replaced ("Signed in as [redacted:email]"), so the
-control stays visible and tappable. Set the categories with `redaction.labels` in
-`a11y-bridge.yaml` (default `[secret, email, number]`; `[]` turns it off). This is
-controller policy: it is never sent to the device. Grounding, the fast path's
-`tap <label>` and the audit log keep the raw labels, because they never reach the
-model.
+In premium mode the controller builds premium's analyzer with the same settings
+a session gets: `JAATO_REDACTION_LANGUAGE`, `_SPACY_MODEL`, `_ENTITIES`,
+`_EXCLUDED_ENTITIES` and `_HELPERS`, taken from the profile `env:`, then
+`controller/.env`, then the environment, plus `.jaato/redaction.json`. That
+way what is hidden in the text is also hidden in the image.
+`jaato-scaffold explain pseudonymization` documents every setting.
 
-Limits: it is pattern-based, so text that doesn't look like a secret passes
-through. A redacted node covering more than a quarter of the screen (e.g. a
-WebView whose description matched) keeps its pixels, because the text can't be
-located inside it; its label is still redacted in the tree.
+- **Choosing the mode:** `redaction.detector` in `a11y-bridge.yaml`.
+  - `auto` (default): premium when `jaato-premium[pseudonymization]` is
+    installed and `JAATO_REDACTION_ENABLED` isn't false, else the patterns.
+  - `premium`: refuse to start without it.
+  - `patterns`, or `off`.
+
+  The startup line `[redaction] …` says which mode is active.
+- **Fails closed:** if premium is active but its analyzer can't be built (e.g.
+  the spaCy model isn't installed), the controller won't start. The daemon
+  would refuse the session for the same reason.
+- **Pinned on:** the profile sets `JAATO_REDACTION_ENABLED: "true"` in its
+  `env:` (validator advice `redaction_not_pinned`), so a session can't switch
+  it off through `.env`. Set it to `"false"` there to opt out. Without premium
+  installed the setting has no effect.
+- **`.jaato/redaction.json`** adds the recognizers premium lacks: `API_KEY`
+  (`sk-…`, `ghp_…`, `xoxb-…`, `AKIA…`, `Bearer …`) and `ONE_TIME_CODE` (4–8
+  digits, only near a word like *code*, *OTP*, *verification*, *PIN*). Check it
+  with `jaato-scaffold validate controller`.
+- **Built-in patterns** (`redaction.labels`, used without premium): `secret`,
+  `email`, `number` (6+ digits; ISO dates kept) and `url` (off by default).
+  Only the matching span is replaced, so the control stays visible and tappable.
+  The patterns don't know names or addresses; premium does.
+- **What keeps raw labels:** grounding, the fast path's `tap <label>` and the
+  audit log, because none of them reach the model.
+- **Large containers:** a flagged node covering more than a quarter of the
+  screen keeps its pixels, because the text can't be located inside it. Its
+  text is still redacted.
+
+**Know what premium's defaults hide.** Out of the box it pseudonymises every
+entity it supports. That includes `DATE_TIME` ("12:30", "Today", "Alarm
+7:00 AM") and `LOCATION` ("Paris"), so with premium on, a calendar or alarm
+task sees placeholders and blanked regions where the times are. If the agent
+needs those, exclude them in the profile's `env:`, e.g.
+`JAATO_REDACTION_EXCLUDED_ENTITIES: "DATE_TIME"`. The text and pixel sides
+both follow that setting. Name detection depends on the spaCy model: the small
+`en_core_web_sm` missed "Lucía Navarro" in testing, so use the default
+`en_core_web_lg` (or `es_core_news_lg` with `JAATO_REDACTION_LANGUAGE=es`).
 
 ### Approving risky actions
 

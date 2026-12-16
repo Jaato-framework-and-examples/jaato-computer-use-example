@@ -52,6 +52,16 @@ plugin_configs:
       # (minutes-level) latency; every turn is on the operator's critical path.
       service_tier: priority
 
+# Pseudonymization (jaato-premium): pinned on here, not left to .env, so a
+# session can't switch it off for the next one (jaato-scaffold validate:
+# redaction_not_pinned). Without jaato-premium installed this has no effect and
+# the controller falls back to its built-in patterns (a11y/redact.py). With it,
+# the daemon pseudonymises the screen text sent to the model, using
+# .jaato/redaction.json for API keys and one-time codes. Set "false" here to
+# opt out.
+env:
+  JAATO_REDACTION_ENABLED: "true"
+
 # The agent's only tools are the client-provided screen.* host tools
 # (register_client_tools). No runner-tier tool plugins are needed — and omitting
 # cli/file_edit/etc. keeps the device agent's authority scoped to the screen.

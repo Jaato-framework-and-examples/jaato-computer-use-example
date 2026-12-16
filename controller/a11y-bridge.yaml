@@ -27,12 +27,22 @@ screenshot:
 redaction:
   mask_password_nodes: true   # composite black over isPassword nodes pre-compression
   extra_mask_selectors: []
-  # Controller-side (never sent to the device): secret-looking spans in on-screen
-  # labels, window titles and acks are replaced with [redacted:<kind>] before the
-  # model sees them, and those nodes' pixels are blanked in the screenshot.
-  # Categories: secret (API keys/tokens), email, number (6+ digits: OTPs, phone,
-  # card numbers), url (off by default — browser tasks need the address bar).
-  # [] disables.
+  # Controller-side (never sent to the device): who decides which on-screen text
+  # is sensitive, so it doesn't reach the model.
+  #   auto     — jaato-premium's pseudonymization when installed and enabled
+  #              (JAATO_REDACTION_ENABLED), else the built-in patterns (default)
+  #   premium  — require jaato-premium; refuse to start without it
+  #   patterns — the built-in patterns below
+  #   off      — nothing
+  # With premium, the DAEMON pseudonymises the text (tree, acks, titles) and the
+  # controller blanks the screenshot regions premium's analyzer flags, with the
+  # same JAATO_REDACTION_* settings and .jaato/redaction.json. With patterns, the
+  # controller replaces matches with [redacted:<kind>] and blanks those regions.
+  # The startup line says which is active.
+  detector: auto
+  # Built-in pattern categories (patterns mode): secret (API keys/tokens), email,
+  # number (6+ digits: OTPs, phone, card numbers), url (off by default — browser
+  # tasks need the address bar).
   labels: [secret, email, number]
 
 approval:

@@ -69,6 +69,11 @@ How to work:
     come back settled(timeout) with the page still loading; that is normal, not a
     failure — screen_wait() to let it finish, then read the result. If screen_submit
     returns NOT_ACTIONABLE, re-tap the field to focus it and try again.
+  - Some on-screen text is hidden from you on purpose: placeholders such as
+    <PERSON_1> or [redacted:email] in the tree, and grey boxes over the same
+    elements in the screenshot. The element is still there and you can still act
+    on it by its ref; don't try to uncover what it says (zooming, copying,
+    opening it elsewhere just to read it).
   - Some actions need the operator's approval: sending, paying, deleting, signing
     out, granting permissions, confirming such a thing, or tapping something
     unidentifiable. The tool call simply waits while they decide. If it comes back

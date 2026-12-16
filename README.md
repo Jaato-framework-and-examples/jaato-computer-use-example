@@ -143,9 +143,10 @@ The design takes that seriously rather than assuming good behaviour:
   content never leaves the device.
 - **Redaction at source.** Password fields are composited over **before compression**, so those
   pixels never leave the device. OS-marked secure windows are excluded before capture.
-- **Label redaction.** Text that looks like a secret (tokens, emails, one-time codes, card and
-  phone numbers) is replaced in labels, titles and acks before it reaches the model. Those nodes'
-  pixels are blanked in the screenshot the model sees.
+- **Label redaction.** Sensitive on-screen text (names, emails, card and phone numbers, tokens,
+  one-time codes) is kept from the model. With jaato-premium the daemon pseudonymises it and the
+  controller blanks the same regions in the screenshot, using premium's analyzer. Without premium,
+  built-in patterns do both.
 - **Human approval.** Model actions that look irreversible or outward-facing (send, pay, delete,
   sign out, grant a permission, confirm such a thing) wait for the operator's `y` in the console;
   a refusal comes back to the model as a decision not to work around.
