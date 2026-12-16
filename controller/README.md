@@ -57,6 +57,9 @@ set-of-marks (`annotate.py`), settle authoring + adaptive tuning
 | `a11y/audit.py` | append-only action log (03 §9) |
 | `a11y/controller.py` | the act→settle→reobserve cycle + loop state |
 | `a11y/host_tools.py` | the `screen.*` tool surface (03 §8) |
+| `a11y/fastpath.py` | local fast path: simple operator commands run without the model |
+| `a11y/redact.py` | label redaction: jaato-premium's analyzer or built-in patterns decide what on-screen text the model doesn't see |
+| `a11y/approval.py` | human approval for the model's risky actions |
 | `a11y/config.py` | loads `a11y-bridge.yaml` (workspace root) |
 | `run_controller.py` | entrypoint: listener + jaato client + loop |
 
@@ -104,6 +107,132 @@ $PY run_controller.py "Open Settings and turn Wi-Fi off" \
 ```
 
 The audit trail lands in `.jaato/logs/a11y-audit.jsonl`.
+
+### Local fast path
+
+Once a device is connected, an idle operator line that is **exactly one simple
+command** runs straight on the device — no screenshot upload, no model turn:
+
+| platform | commands |
+|---|---|
+| both | `scroll down/up/left/right`, `page down/up`, `tap <label>` / `click <label>` |
+| Android | `back` / `go back`, `home`, `recents` / `recent apps` |
+| Windows | `start menu`, `close window`, `switch window` / `alt tab`, `press enter` |
+
+Leading `please` / `can you` and trailing punctuation are ignored; anything else
+(compound or fuzzy requests, questions) goes to the model unchanged. Commands
+that need a target resolve against a **fresh** observation, and the fast path
+**defers rather than guesses**: `tap OK` with two OK buttons on screen, or
+`scroll down` with nothing that can scroll down, is handed to the model.
+`scroll` picks the largest on-screen container that can move that way; `tap`
+matches a label exactly (text or content-description, case-insensitive) and
+clicks it or its nearest clickable ancestor. Every local action goes through the
+same act → settle → re-observe cycle and audit log as the model's tools. If the
+device errors mid-action the outcome is reported, never retried through the
+model. The model is told what ran locally at the start of its next turn.
+
+### Label redaction
+
+`packageScope` decides *which* apps the model may see; label redaction decides
+what text from an in-scope app it reads. That text reaches the model in two
+forms, and each has an owner:
+
+| | with **jaato-premium** (pseudonymization) | without |
+|---|---|---|
+| **text**: tree, acks, window titles, fast-path notes | the **daemon** swaps sensitive values for reversible placeholders (`<PERSON_1>`), detected by Presidio + spaCy NER | the controller's built-in patterns replace matches with `[redacted:<kind>]` |
+| **pixels** of the set-of-marks screenshot | the controller blanks the nodes **premium's own analyzer** flags (premium never touches image bytes) | the controller blanks the nodes the patterns flag |
+
+In premium mode the controller builds premium's analyzer with the same settings
+a session gets: `JAATO_REDACTION_LANGUAGE`, `_SPACY_MODEL`, `_ENTITIES`,
+`_EXCLUDED_ENTITIES` and `_HELPERS`, taken from the profile `env:`, then
+`controller/.env`, then the environment, plus `.jaato/redaction.json`. That
+way what is hidden in the text is also hidden in the image.
+`jaato-scaffold explain pseudonymization` documents every setting.
+
+- **Choosing the mode:** `redaction.detector` in `a11y-bridge.yaml`.
+  - `auto` (default): premium when `jaato-premium[pseudonymization]` is
+    installed and `JAATO_REDACTION_ENABLED` isn't false, else the patterns.
+  - `premium`: refuse to start without it.
+  - `patterns`, or `off`.
+
+  The startup line `[redaction] …` says which mode is active.
+- **Fails closed:** if premium is active but its analyzer can't be built (e.g.
+  the spaCy model isn't installed), the controller won't start. The daemon
+  would refuse the session for the same reason.
+- **Pinned on:** the profile sets `JAATO_REDACTION_ENABLED: "true"` in its
+  `env:` (validator advice `redaction_not_pinned`), so a session can't switch
+  it off through `.env`. Set it to `"false"` there to opt out. Without premium
+  installed the setting has no effect.
+- **`.jaato/redaction.json`** adds the recognizers premium lacks: `API_KEY`
+  (`sk-…`, `ghp_…`, `xoxb-…`, `AKIA…`, `Bearer …`) and `ONE_TIME_CODE` (4–8
+  digits, only near a word like *code*, *OTP*, *verification*, *PIN*). Check it
+  with `jaato-scaffold validate controller`.
+- **Built-in patterns** (`redaction.labels`, used without premium): `secret`,
+  `email`, `number` (6+ digits; ISO dates kept) and `url` (off by default).
+  Only the matching span is replaced, so the control stays visible and tappable.
+  The patterns don't know names or addresses; premium does.
+- **What keeps raw labels:** grounding, the fast path's `tap <label>` and the
+  audit log, because none of them reach the model.
+- **Large containers:** a flagged node covering more than a quarter of the
+  screen keeps its pixels, because the text can't be located inside it. Its
+  text is still redacted.
+
+**Dates, times and places are readable.** Out of the box premium hides every
+entity it supports, including `DATE_TIME` ("12:30", "Today", "Alarm 7:00 AM")
+and `LOCATION` ("Paris"). A device agent has to read those, so the profile
+excludes both: `JAATO_REDACTION_EXCLUDED_ENTITIES: "DATE_TIME,LOCATION"` in its
+`env:`. The text and pixel sides both follow that setting. Remove it if your
+use case treats times or places as sensitive. Name detection depends on the
+spaCy model: the small `en_core_web_sm` missed "Lucía Navarro" in testing, so
+use the default `en_core_web_lg` (or `es_core_news_lg` with `JAATO_REDACTION_LANGUAGE=es`).
+
+### Approving risky actions
+
+The model can be steered by what is on screen (a web page, a message) as easily
+as by you. So when it asks for an action that looks irreversible or
+outward-facing, the action pauses and the console asks you:
+
+```
+[approval needed] the agent wants to tap 'Send' (ref 12) — its label contains 'send'.
+Type y to allow once, n to refuse, or anything else to refuse with that as feedback.
+```
+
+- **`y`** allows that one action. **`n`**, no answer within `timeout_s`, or quitting
+  refuses it. Any other text refuses it and goes to the agent as your feedback
+  ("no, reply to Sam instead"), passed through label redaction first.
+- **What counts as risky** (mode `risky`, the default):
+  - A tap whose target, or a label inside it, contains a word like *send, pay, buy,
+    order, delete, remove, uninstall, reset, discard, sign out, allow, accept,
+    install, share, post, call*. Add your own with `approval.extra_words`.
+  - An *OK / Yes / Continue / Proceed* that confirms such a thing elsewhere on
+    screen ("Delete 3 photos?").
+  - Submitting a field that isn't a search (a chat box's submit is a send).
+  - Unknown targets: a raw-coordinate tap on nothing identifiable, or Enter with
+    nothing focused.
+  - Mode `all` asks about every action that changes the device; `off` asks about
+    nothing.
+- **It holds against the model:**
+  - Only your console answers, and nothing in a tool call can mark an action
+    approved.
+  - The question is asked inside the act lock, so actions the model batched after
+    it wait their turn.
+  - An approval covers the exact target you were shown. If the screen moved while
+    you decided, the act fails as STALE instead of being re-resolved, and the agent
+    has to ask again.
+  - The agent is told not to retry a refused action or reach the same result
+    another way.
+- **Your own fast-path commands** are not put back to you.
+- **With `--once`** there is no console, so anything that needs approval is refused.
+- Refusals are recorded in the audit log (`settled_reason: "refused: …"`).
+- **Settings:** the `approval` block in `a11y-bridge.yaml` (`mode`, `timeout_s`,
+  `extra_words`), or `--approval risky|all|off`.
+
+Classification is label-based, so a risky control with a bland label ("Next" at
+the end of a checkout flow) won't trigger it. Use `--approval all` when the stakes
+call for it.
+
+Lines typed while the agent is working still steer the running turn. Disable the
+fast path with `--no-fast-path` or `loop.fast_path: false` in `a11y-bridge.yaml`.
 
 ## Verification status
 

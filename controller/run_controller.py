@@ -20,6 +20,12 @@ Qwen3-VL vision). ONE device-agnostic operator agent runs the whole session:
 The observation rides in tool RESULTS (connect_device / screen_*), not an injected
 per-turn user message — so the loop is plain conversation.
 
+**Local fast path**: while idle, a line that is exactly one simple command —
+``scroll down``, ``go back``, ``tap Wi-Fi``, ``start menu`` … (a11y/fastpath.py) —
+runs straight on the connected device, with no model round-trip. Anything else,
+or a target that isn't uniquely on screen, goes to the model as usual; the model
+is told what ran locally at the start of its next turn.
+
 Interaction is **mid-run steering**: while a turn is running you can type a new
 instruction or correction; it is injected INTO that turn (USER priority; the runner
 drains it at the next action boundary), so the agent adapts without waiting for the
@@ -48,7 +54,8 @@ from prompt_toolkit import HTML
 
 from jaato_sdk import ClientType, EventType, IPCClient
 
-from a11y import config
+from a11y import config, fastpath, redact
+from a11y.approval import ApprovalBroker, RiskPolicy
 from a11y.console import SteerConsole
 from a11y.audit import AuditLog
 from a11y.controller import Controller
@@ -70,8 +77,11 @@ PERSONA = "a11y-operator"
 
 # --- operator input ---------------------------------------------------------
 
-def _toolbar(turn_active: dict):
+def _toolbar(turn_active: dict, approvals: Optional["ApprovalBroker"] = None):
     """State-reflecting bottom bar text (re-evaluated on every render)."""
+    if approvals is not None and approvals.pending:
+        return HTML(" <b>⚠ approval needed</b> — <i>y</i> allows once, "
+                    "<i>n</i> refuses, any other text refuses with feedback ")
     if turn_active["on"]:
         return HTML(" <b>⏳ agent working</b> — type to steer → "
                     "<i>Enter injects into the running turn</i> ")
@@ -79,9 +89,14 @@ def _toolbar(turn_active: dict):
 
 
 async def _route_lines(console: SteerConsole, client, steer_queue: "asyncio.Queue[str]",
-                       turn_active: dict, quit_event: asyncio.Event) -> None:
-    """Drain each line the console submits and route it by whether a turn is in
-    flight (``turn_active["on"]``):
+                       turn_active: dict, quit_event: asyncio.Event,
+                       approvals: Optional[ApprovalBroker] = None) -> None:
+    """Drain each line the console submits and route it:
+
+    - **an approval is open** -> it answers that question (``approvals.answer``);
+      it is never injected, so the model can't read it as steering first.
+
+    otherwise by whether a turn is in flight (``turn_active["on"]``):
 
     - **turn in flight** -> ``client.inject_prompt(line, source_type="user")``:
       steered INTO the running turn (USER priority; the runner drains it at the
@@ -95,6 +110,8 @@ async def _route_lines(console: SteerConsole, client, steer_queue: "asyncio.Queu
         line = await _next_line(console.line_queue, quit_event)
         if line is None:  # quit
             return
+        if approvals is not None and approvals.answer(line):
+            continue
         if turn_active["on"]:
             try:
                 await client.inject_prompt(line, source_type="user")
@@ -126,8 +143,23 @@ def _drain(q: "asyncio.Queue[str]") -> List[str]:
 # --- main loop --------------------------------------------------------------
 
 async def run(initial_task: Optional[str], socket: str,
-              scope: Optional[list], once: bool) -> int:
+              scope: Optional[list], once: bool, fast_path: bool = True,
+              approval_mode: Optional[str] = None) -> int:
     cfg = config.load(WORKSPACE, scope_override=scope)
+    fast_path = fast_path and cfg.fast_path
+    policy = RiskPolicy(approval_mode or cfg.approval_mode, cfg.approval_extra_words)
+    # Label redaction: premium's analyzer (screenshot regions; the daemon does the
+    # text) or the built-in patterns (text + regions). Built before anything else
+    # so a premium misconfiguration stops the run instead of leaking (a session
+    # would be refused for the same reason).
+    try:
+        labels = redact.build(cfg.label_detector, cfg.label_categories, WORKSPACE,
+                              os.path.join(WORKSPACE, ".jaato", "profiles", f"{PROFILE}.yaml"))
+    except Exception as exc:  # premium chosen/active but unusable: fail closed
+        print(f"[redaction] cannot start: {exc}\n"
+              "  Fix it (see `jaato-scaffold explain pseudonymization`), or set "
+              "JAATO_REDACTION_ENABLED=false / redaction.detector: patterns.", flush=True)
+        return 1
 
     steer_queue: "asyncio.Queue[str]" = asyncio.Queue()
     quit_event = asyncio.Event()
@@ -137,7 +169,10 @@ async def run(initial_task: Optional[str], socket: str,
     # Full-screen console (interactive only): output scrolls above a pinned you>
     # input + state toolbar. Started now so setup/"waiting for device" render live.
     # --once is non-interactive: no console, output falls back to plain print.
-    console = SteerConsole(lambda: _toolbar(turn_active), quit_event) if not once else None
+    # Filled in right below (it needs emit); the toolbar reads it lazily.
+    approvals_ref: dict = {"broker": None}
+    console = (SteerConsole(lambda: _toolbar(turn_active, approvals_ref["broker"]), quit_event)
+               if not once else None)
     app_task = asyncio.ensure_future(console.run()) if console is not None else None
     consumer_task: Optional["asyncio.Future"] = None
 
@@ -149,6 +184,13 @@ async def run(initial_task: Optional[str], socket: str,
             console.write(text, end=end)
         else:
             print(text, end=end, flush=True)
+
+    # Human approval for risky model actions. Without a console (--once) there is
+    # no one to ask, so the broker refuses anything that needs approval.
+    approvals = ApprovalBroker(emit, timeout_s=cfg.approval_timeout_s,
+                               interactive=console is not None,
+                               redact=labels.clean)
+    approvals_ref["broker"] = approvals
 
     def on_registry_change(session, present: bool) -> None:
         # Devices advertise in the BACKGROUND (the loop no longer blocks on one), so
@@ -167,6 +209,7 @@ async def run(initial_task: Optional[str], socket: str,
     if cfg.unsafe_no_auth:
         logging.getLogger("a11y").warning("running with unsafe_no_auth — dev/loopback only")
     emit(f"[bridge] listening on {cfg.listen_url} — point the device app's Daemon URL here")
+    emit(f"[redaction] {labels.describe()}")
 
     client = IPCClient(
         socket,
@@ -184,7 +227,8 @@ async def run(initial_task: Optional[str], socket: str,
 
         if console is not None:
             consumer_task = asyncio.ensure_future(
-                _route_lines(console, client, steer_queue, turn_active, quit_event))
+                _route_lines(console, client, steer_queue, turn_active, quit_event,
+                             approvals))
 
         # --- per-turn event state -------------------------------------------
         # ONE model session for the whole run. The observation now rides in TOOL
@@ -212,6 +256,11 @@ async def run(initial_task: Optional[str], socket: str,
         # auto-continues so the agent drives straight away instead of waiting for
         # another operator line.
         just_connected = {"on": False}
+        # The live device controller (set by connect_cb) — the fast path drives
+        # it directly. ``local_done`` collects (phrase, ack) for commands run
+        # locally since the model's last turn, so its next turn is told.
+        active: dict = {"controller": None}
+        local_done: List[tuple] = []
 
         def on_turn_completed(ev):
             turn_finish["reason"] = getattr(ev, "finish_reason", "stop") or "stop"
@@ -324,14 +373,18 @@ async def run(initial_task: Optional[str], socket: str,
 
             controller = Controller(session, audit, cfg.package_scope,
                                     cfg.screenshot_defaults, cfg.redaction, cfg.settle_ceiling_s,
-                                    follow_foreground=follow_foreground, reacquire=reacquire)
+                                    follow_foreground=follow_foreground, reacquire=reacquire,
+                                    labels=labels,
+                                    policy=policy, approver=approvals)
             await controller.configure()
             await controller.first_observation()
             await client.register_client_tools(build_tools(controller))
+            active["controller"] = controller
             just_connected["on"] = True
             emit(f"[bridge] connected: {device_id} (platform "
                  f"{controller.platform or '<undeclared>'}; scope "
-                 f"{'follow-foreground' if follow_foreground else cfg.package_scope})")
+                 f"{'follow-foreground' if follow_foreground else cfg.package_scope}; "
+                 f"approval {policy.mode})")
             return controller
 
         # Selection tools first — registered BEFORE create_session so the buffer
@@ -365,6 +418,37 @@ async def run(initial_task: Optional[str], socket: str,
         emit("[bridge] say what you want to do and I'll connect a device "
              "(more may announce as they dial in; /quit to exit)")
 
+        async def try_fast_path(line: str) -> bool:
+            """Run ``line`` locally if it is a fast-path command on the connected
+            device. True = handled (don't send it to the model); False = not a
+            fast-path command, or declined (no unique target) -> model."""
+            controller = active["controller"]
+            if not fast_path or controller is None:
+                return False
+            cmd = fastpath.parse(line, controller.platform)
+            if cmd is None:
+                return False
+            try:
+                outcome = await fastpath.execute(cmd, controller)
+            except Exception as exc:  # device dropped / protocol error
+                # The act may or may not have reached the device, so do NOT hand
+                # the line to the model (it could replay the input). Report it;
+                # the operator decides, and the model hears about it next turn.
+                logging.getLogger("a11y.fastpath").warning(
+                    "fast path %r failed: %s", cmd.phrase, exc)
+                local_done.append((cmd.phrase, controller.labels.clean(
+                    f"failed ({exc}); outcome unknown")))
+                emit(f"[local] {cmd.phrase} failed on the device ({exc}) — outcome "
+                     "unknown; check the device before retrying")
+                return True
+            if not outcome.handled:
+                emit(f"[local] {outcome.detail} — asking the agent")
+                return False
+            # The note goes to the model next turn, so redact it like any ack.
+            local_done.append((cmd.phrase, controller.labels.clean(outcome.detail)))
+            emit(f"[local] {cmd.phrase} → {outcome.detail}")
+            return True
+
         # --- conversational loop (one session; observation via tool results) ---
         pending: List[str] = [initial_task] if initial_task else []
         while not quit_event.is_set():
@@ -376,8 +460,20 @@ async def run(initial_task: Optional[str], socket: str,
                     break
                 pending.append(line)
             pending.extend(_drain(steer_queue))  # fold any typed-ahead lines
+            # Fast path: a single idle operator line that is one simple command
+            # runs on the device directly — no model turn. (Typed-ahead batches
+            # and the synthetic auto-continue line always go to the model.)
+            if (len(pending) == 1 and not just_connected["on"]
+                    and await try_fast_path(pending[0])):
+                pending = []
+                if once:
+                    break
+                continue
             text = " ".join(pending)
             pending = []
+            if local_done:
+                text = fastpath.model_note(local_done) + "\n\n" + text
+                local_done.clear()
 
             just_connected["on"] = False
             prep_turn()
@@ -406,6 +502,7 @@ async def run(initial_task: Optional[str], socket: str,
                 emit("[turn done — your turn (type an instruction or /quit)]")
     finally:
         quit_event.set()
+        approvals.cancel()
         if consumer_task is not None:
             consumer_task.cancel()
         if console is not None:
@@ -429,6 +526,11 @@ def main() -> int:
                          "package after connect and auto-re-scopes).")
     ap.add_argument("--once", action="store_true",
                     help="run the single goal to completion and exit (no interactive steering)")
+    ap.add_argument("--no-fast-path", action="store_true",
+                    help="send every line to the model (disable local simple commands)")
+    ap.add_argument("--approval", choices=["risky", "all", "off"], default=None,
+                    help="which model actions wait for your y/n in the console "
+                         "(default: approval.mode in a11y-bridge.yaml, else risky)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     if args.once and not args.goal:
@@ -445,7 +547,9 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         handlers=[logging.FileHandler(logpath)])
     print(f"logs → {logpath}")
-    return asyncio.run(run(args.goal, args.socket, args.scope, args.once))
+    return asyncio.run(run(args.goal, args.socket, args.scope, args.once,
+                           fast_path=not args.no_fast_path,
+                           approval_mode=args.approval))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "recognizers": [
+    {
+      "entity": "API_KEY",
+      "patterns": [
+        "\\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}",
+        "\\bgh[pousr]_[A-Za-z0-9]{16,}",
+        "\\bxox[abprs]-[A-Za-z0-9-]{8,}",
+        "\\bAKIA[0-9A-Z]{16}\\b",
+        "(?i)\\bbearer\\s+[A-Za-z0-9._~+/=-]{8,}"
+      ]
+    },
+    {
+      "entity": "ONE_TIME_CODE",
+      "patterns": ["\\b\\d{4,8}\\b", "\\b\\d{3}[ -]\\d{3}\\b"],
+      "context": ["code", "codes", "otp", "verification", "verify", "passcode", "pin",
+                  "2fa", "one-time", "login", "sign-in", "código", "codigo", "clave"]
+    }
+  ],
+  "context_required": ["ONE_TIME_CODE"]
+}
