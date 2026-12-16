@@ -177,15 +177,14 @@ way what is hidden in the text is also hidden in the image.
   screen keeps its pixels, because the text can't be located inside it. Its
   text is still redacted.
 
-**Know what premium's defaults hide.** Out of the box it pseudonymises every
-entity it supports. That includes `DATE_TIME` ("12:30", "Today", "Alarm
-7:00 AM") and `LOCATION` ("Paris"), so with premium on, a calendar or alarm
-task sees placeholders and blanked regions where the times are. If the agent
-needs those, exclude them in the profile's `env:`, e.g.
-`JAATO_REDACTION_EXCLUDED_ENTITIES: "DATE_TIME"`. The text and pixel sides
-both follow that setting. Name detection depends on the spaCy model: the small
-`en_core_web_sm` missed "Lucía Navarro" in testing, so use the default
-`en_core_web_lg` (or `es_core_news_lg` with `JAATO_REDACTION_LANGUAGE=es`).
+**Dates, times and places are readable.** Out of the box premium hides every
+entity it supports, including `DATE_TIME` ("12:30", "Today", "Alarm 7:00 AM")
+and `LOCATION` ("Paris"). A device agent has to read those, so the profile
+excludes both: `JAATO_REDACTION_EXCLUDED_ENTITIES: "DATE_TIME,LOCATION"` in its
+`env:`. The text and pixel sides both follow that setting. Remove it if your
+use case treats times or places as sensitive. Name detection depends on the
+spaCy model: the small `en_core_web_sm` missed "Lucía Navarro" in testing, so
+use the default `en_core_web_lg` (or `es_core_news_lg` with `JAATO_REDACTION_LANGUAGE=es`).
 
 ### Approving risky actions
 

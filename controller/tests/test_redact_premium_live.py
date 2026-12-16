@@ -47,3 +47,14 @@ def test_leaves_ordinary_labels(detector, text):
 def test_bare_number_needs_a_code_word(detector):
     # ONE_TIME_CODE is context_required: "code"/"otp"/... must be near.
     assert not detector.redacts("Android version 16")
+
+
+def test_profile_excludes_date_time_and_location():
+    """The workspace profile lets the agent read clocks, dates and places
+    (JAATO_REDACTION_EXCLUDED_ENTITIES), and the detector honours it."""
+    d = redact.build("auto", redact.DEFAULT_CATEGORIES, WS,
+                     os.path.join(WS, ".jaato", "profiles", "a11y-controller.yaml"),
+                     environ={"JAATO_REDACTION_SPACY_MODEL": MODEL})
+    for text in ["12:30", "Today", "Alarm 7:00 AM", "Tue, Dec 16", "Paris", "Madrid weather"]:
+        assert not d.redacts(text), text
+    assert d.redacts("Message from John Smith")   # names still hidden

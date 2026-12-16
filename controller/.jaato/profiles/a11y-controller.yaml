@@ -59,8 +59,13 @@ plugin_configs:
 # the daemon pseudonymises the screen text sent to the model, using
 # .jaato/redaction.json for API keys and one-time codes. Set "false" here to
 # opt out.
+# DATE_TIME and LOCATION are excluded: a device agent has to read clocks,
+# dates, alarms and place names to do its job ("12:30", "Today", "Paris" are
+# all flagged by default). Names, emails, phone/card numbers, keys and codes
+# stay hidden. The controller's screenshot blanking reads the same setting.
 env:
   JAATO_REDACTION_ENABLED: "true"
+  JAATO_REDACTION_EXCLUDED_ENTITIES: "DATE_TIME,LOCATION"
 
 # The agent's only tools are the client-provided screen.* host tools
 # (register_client_tools). No runner-tier tool plugins are needed — and omitting
