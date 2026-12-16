@@ -30,6 +30,9 @@ class BridgeConfig:
     max_steps: int
     settle_ceiling_s: float
     max_idle_turns: int
+    # Run simple exact operator commands (scroll / back / tap <label> …) locally,
+    # without a model round-trip (a11y/fastpath.py).
+    fast_path: bool = True
 
     @property
     def listen_url(self) -> str:
@@ -105,4 +108,5 @@ def load(workspace: str, scope_override: Optional[List[str]] = None) -> BridgeCo
         max_steps=int(loop.get("max_steps", 40)),
         settle_ceiling_s=float(loop.get("settle_ceiling_s", 12)),
         max_idle_turns=int(loop.get("max_idle_turns", 2)),
+        fast_path=bool(loop.get("fast_path", True)),
     )

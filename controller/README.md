@@ -57,6 +57,7 @@ set-of-marks (`annotate.py`), settle authoring + adaptive tuning
 | `a11y/audit.py` | append-only action log (03 §9) |
 | `a11y/controller.py` | the act→settle→reobserve cycle + loop state |
 | `a11y/host_tools.py` | the `screen.*` tool surface (03 §8) |
+| `a11y/fastpath.py` | local fast path: simple operator commands run without the model |
 | `a11y/config.py` | loads `a11y-bridge.yaml` (workspace root) |
 | `run_controller.py` | entrypoint: listener + jaato client + loop |
 
@@ -104,6 +105,32 @@ $PY run_controller.py "Open Settings and turn Wi-Fi off" \
 ```
 
 The audit trail lands in `.jaato/logs/a11y-audit.jsonl`.
+
+### Local fast path
+
+Once a device is connected, an idle operator line that is **exactly one simple
+command** runs straight on the device — no screenshot upload, no model turn:
+
+| platform | commands |
+|---|---|
+| both | `scroll down/up/left/right`, `page down/up`, `tap <label>` / `click <label>` |
+| Android | `back` / `go back`, `home`, `recents` / `recent apps` |
+| Windows | `start menu`, `close window`, `switch window` / `alt tab`, `press enter` |
+
+Leading `please` / `can you` and trailing punctuation are ignored; anything else
+(compound or fuzzy requests, questions) goes to the model unchanged. Commands
+that need a target resolve against a **fresh** observation, and the fast path
+**defers rather than guesses**: `tap OK` with two OK buttons on screen, or
+`scroll down` with nothing that can scroll down, is handed to the model.
+`scroll` picks the largest on-screen container that can move that way; `tap`
+matches a label exactly (text or content-description, case-insensitive) and
+clicks it or its nearest clickable ancestor. Every local action goes through the
+same act → settle → re-observe cycle and audit log as the model's tools. If the
+device errors mid-action the outcome is reported, never retried through the
+model. The model is told what ran locally at the start of its next turn.
+
+Lines typed while the agent is working still steer the running turn. Disable the
+fast path with `--no-fast-path` or `loop.fast_path: false` in `a11y-bridge.yaml`.
 
 ## Verification status
 

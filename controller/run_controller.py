@@ -20,6 +20,12 @@ Qwen3-VL vision). ONE device-agnostic operator agent runs the whole session:
 The observation rides in tool RESULTS (connect_device / screen_*), not an injected
 per-turn user message — so the loop is plain conversation.
 
+**Local fast path**: while idle, a line that is exactly one simple command —
+``scroll down``, ``go back``, ``tap Wi-Fi``, ``start menu`` … (a11y/fastpath.py) —
+runs straight on the connected device, with no model round-trip. Anything else,
+or a target that isn't uniquely on screen, goes to the model as usual; the model
+is told what ran locally at the start of its next turn.
+
 Interaction is **mid-run steering**: while a turn is running you can type a new
 instruction or correction; it is injected INTO that turn (USER priority; the runner
 drains it at the next action boundary), so the agent adapts without waiting for the
@@ -48,7 +54,7 @@ from prompt_toolkit import HTML
 
 from jaato_sdk import ClientType, EventType, IPCClient
 
-from a11y import config
+from a11y import config, fastpath
 from a11y.console import SteerConsole
 from a11y.audit import AuditLog
 from a11y.controller import Controller
@@ -126,8 +132,9 @@ def _drain(q: "asyncio.Queue[str]") -> List[str]:
 # --- main loop --------------------------------------------------------------
 
 async def run(initial_task: Optional[str], socket: str,
-              scope: Optional[list], once: bool) -> int:
+              scope: Optional[list], once: bool, fast_path: bool = True) -> int:
     cfg = config.load(WORKSPACE, scope_override=scope)
+    fast_path = fast_path and cfg.fast_path
 
     steer_queue: "asyncio.Queue[str]" = asyncio.Queue()
     quit_event = asyncio.Event()
@@ -212,6 +219,11 @@ async def run(initial_task: Optional[str], socket: str,
         # auto-continues so the agent drives straight away instead of waiting for
         # another operator line.
         just_connected = {"on": False}
+        # The live device controller (set by connect_cb) — the fast path drives
+        # it directly. ``local_done`` collects (phrase, ack) for commands run
+        # locally since the model's last turn, so its next turn is told.
+        active: dict = {"controller": None}
+        local_done: List[tuple] = []
 
         def on_turn_completed(ev):
             turn_finish["reason"] = getattr(ev, "finish_reason", "stop") or "stop"
@@ -328,6 +340,7 @@ async def run(initial_task: Optional[str], socket: str,
             await controller.configure()
             await controller.first_observation()
             await client.register_client_tools(build_tools(controller))
+            active["controller"] = controller
             just_connected["on"] = True
             emit(f"[bridge] connected: {device_id} (platform "
                  f"{controller.platform or '<undeclared>'}; scope "
@@ -365,6 +378,35 @@ async def run(initial_task: Optional[str], socket: str,
         emit("[bridge] say what you want to do and I'll connect a device "
              "(more may announce as they dial in; /quit to exit)")
 
+        async def try_fast_path(line: str) -> bool:
+            """Run ``line`` locally if it is a fast-path command on the connected
+            device. True = handled (don't send it to the model); False = not a
+            fast-path command, or declined (no unique target) -> model."""
+            controller = active["controller"]
+            if not fast_path or controller is None:
+                return False
+            cmd = fastpath.parse(line, controller.platform)
+            if cmd is None:
+                return False
+            try:
+                outcome = await fastpath.execute(cmd, controller)
+            except Exception as exc:  # device dropped / protocol error
+                # The act may or may not have reached the device, so do NOT hand
+                # the line to the model (it could replay the input). Report it;
+                # the operator decides, and the model hears about it next turn.
+                logging.getLogger("a11y.fastpath").warning(
+                    "fast path %r failed: %s", cmd.phrase, exc)
+                local_done.append((cmd.phrase, f"failed ({exc}); outcome unknown"))
+                emit(f"[local] {cmd.phrase} failed on the device ({exc}) — outcome "
+                     "unknown; check the device before retrying")
+                return True
+            if not outcome.handled:
+                emit(f"[local] {outcome.detail} — asking the agent")
+                return False
+            local_done.append((cmd.phrase, outcome.detail))
+            emit(f"[local] {cmd.phrase} → {outcome.detail}")
+            return True
+
         # --- conversational loop (one session; observation via tool results) ---
         pending: List[str] = [initial_task] if initial_task else []
         while not quit_event.is_set():
@@ -376,8 +418,20 @@ async def run(initial_task: Optional[str], socket: str,
                     break
                 pending.append(line)
             pending.extend(_drain(steer_queue))  # fold any typed-ahead lines
+            # Fast path: a single idle operator line that is one simple command
+            # runs on the device directly — no model turn. (Typed-ahead batches
+            # and the synthetic auto-continue line always go to the model.)
+            if (len(pending) == 1 and not just_connected["on"]
+                    and await try_fast_path(pending[0])):
+                pending = []
+                if once:
+                    break
+                continue
             text = " ".join(pending)
             pending = []
+            if local_done:
+                text = fastpath.model_note(local_done) + "\n\n" + text
+                local_done.clear()
 
             just_connected["on"] = False
             prep_turn()
@@ -429,6 +483,8 @@ def main() -> int:
                          "package after connect and auto-re-scopes).")
     ap.add_argument("--once", action="store_true",
                     help="run the single goal to completion and exit (no interactive steering)")
+    ap.add_argument("--no-fast-path", action="store_true",
+                    help="send every line to the model (disable local simple commands)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     if args.once and not args.goal:
@@ -445,7 +501,8 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         handlers=[logging.FileHandler(logpath)])
     print(f"logs → {logpath}")
-    return asyncio.run(run(args.goal, args.socket, args.scope, args.once))
+    return asyncio.run(run(args.goal, args.socket, args.scope, args.once,
+                           fast_path=not args.no_fast_path))
 
 
 if __name__ == "__main__":

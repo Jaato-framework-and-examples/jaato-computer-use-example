@@ -33,3 +33,8 @@ loop:
   settle_ceiling_s: 12
   # Consecutive no-action turns before the loop gives up (agent made no move).
   max_idle_turns: 2
+  # Local fast path: an idle operator line that is exactly one simple command
+  # ("scroll down", "go back", "tap Wi-Fi", "start menu", …) runs directly on the
+  # device without a model round-trip. Anything else goes to the model.
+  # Disable here or with --no-fast-path.
+  fast_path: true
