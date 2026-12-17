@@ -30,6 +30,7 @@ windows-bridge/                Windows desktop bridge (.NET / UIA) — a device 
 controller/                    the LLM controller (Python) — the mind, shared by both
 tools/
   e2e_daemon.py                minimal harness: enough "mind" to exercise the wire by hand
+  time_model.py                time a model on agent steps saved with --dump-steps
 ```
 
 Both device halves implement the identical wire in `docs/01-PROTOCOL.md`; the controller dispatches

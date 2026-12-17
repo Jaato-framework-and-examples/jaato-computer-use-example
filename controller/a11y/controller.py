@@ -65,6 +65,9 @@ class Controller:
         # no gate. A policy without an approver refuses whatever needs review.
         self._policy = policy
         self._approver = approver
+        # --dump-steps (a11y/stepdump.py): a StepDump that saves every screen_*
+        # result as the model gets it; None = off.
+        self.step_dump = None
 
         pkg = package_scope[0] if package_scope else ""
         self._settle = session_default(pkg)

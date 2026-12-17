@@ -55,6 +55,7 @@ from prompt_toolkit import HTML
 from jaato_sdk import ClientType, EventType, IPCClient
 
 from a11y import config, fastpath, redact
+from a11y.stepdump import StepDump
 from a11y.approval import ApprovalBroker, RiskPolicy
 from a11y.console import SteerConsole
 from a11y.audit import AuditLog
@@ -144,7 +145,8 @@ def _drain(q: "asyncio.Queue[str]") -> List[str]:
 
 async def run(initial_task: Optional[str], socket: str,
               scope: Optional[list], once: bool, fast_path: bool = True,
-              approval_mode: Optional[str] = None) -> int:
+              approval_mode: Optional[str] = None,
+              dump_steps: Optional[str] = None) -> int:
     cfg = config.load(WORKSPACE, scope_override=scope)
     fast_path = fast_path and cfg.fast_path
     policy = RiskPolicy(approval_mode or cfg.approval_mode, cfg.approval_extra_words)
@@ -376,6 +378,10 @@ async def run(initial_task: Optional[str], socket: str,
                                     follow_foreground=follow_foreground, reacquire=reacquire,
                                     labels=labels,
                                     policy=policy, approver=approvals)
+            if dump_steps:
+                # Every screen_* result is saved as the model gets it, for
+                # tools/time_model.py (a11y/stepdump.py).
+                controller.step_dump = StepDump(dump_steps)
             await controller.configure()
             await controller.first_observation()
             await client.register_client_tools(build_tools(controller))
@@ -531,6 +537,10 @@ def main() -> int:
     ap.add_argument("--approval", choices=["risky", "all", "off"], default=None,
                     help="which model actions wait for your y/n in the console "
                          "(default: approval.mode in a11y-bridge.yaml, else risky)")
+    ap.add_argument("--dump-steps", metavar="DIR", default=None,
+                    help="save every screen_* result exactly as the model gets it "
+                         "(screenshot, tree, system prompt, tools) under DIR/step-NNN/, "
+                         "for tools/time_model.py; e.g. captures/steps (git-ignored)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     if args.once and not args.goal:
@@ -549,7 +559,8 @@ def main() -> int:
     print(f"logs → {logpath}")
     return asyncio.run(run(args.goal, args.socket, args.scope, args.once,
                            fast_path=not args.no_fast_path,
-                           approval_mode=args.approval))
+                           approval_mode=args.approval,
+                           dump_steps=args.dump_steps))
 
 
 if __name__ == "__main__":
