@@ -145,14 +145,24 @@ def screen_result(controller: Controller, ack: str) -> dict:
     if obs is None:
         return {"result": ack}
     result: Dict[str, Any] = {"result": f"{ack}\n\n{annotate.tree_text(obs, labels)}"}
-    if obs.image is not None:
+    png = annotate.set_of_marks(obs, labels) if obs.image is not None else None
+    if png is not None:
         result.update({
             "_multimodal": True,
             "_multimodal_type": "image",
-            "image_data": base64.b64encode(annotate.set_of_marks(obs, labels)).decode("ascii"),
+            "image_data": base64.b64encode(png).decode("ascii"),
             "mime_type": "image/png",
             "display_name": f"screen_v{obs.snapshot.version}.png",
         })
+    dump = getattr(controller, "step_dump", None)
+    if dump is not None:
+        # --dump-steps: keep this step exactly as the model gets it, for
+        # tools/time_model.py. A failed write must not break the agent's turn.
+        try:
+            dump.record(platform=controller.platform, result_text=result["result"],
+                        image_png=png, tools=build_tools(controller), snapshot=obs.snapshot)
+        except Exception as exc:
+            log.warning("step dump failed: %s", exc)
     return result
 
 

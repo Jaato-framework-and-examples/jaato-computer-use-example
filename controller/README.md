@@ -60,6 +60,7 @@ set-of-marks (`annotate.py`), settle authoring + adaptive tuning
 | `a11y/fastpath.py` | local fast path: simple operator commands run without the model |
 | `a11y/redact.py` | label redaction: jaato-premium's analyzer or built-in patterns decide what on-screen text the model doesn't see |
 | `a11y/approval.py` | human approval for the model's risky actions |
+| `a11y/stepdump.py` | `--dump-steps`: saves each step as the model gets it, for `tools/time_model.py` |
 | `a11y/config.py` | loads `a11y-bridge.yaml` (workspace root) |
 | `run_controller.py` | entrypoint: listener + jaato client + loop |
 
@@ -107,6 +108,62 @@ $PY run_controller.py "Open Settings and turn Wi-Fi off" \
 ```
 
 The audit trail lands in `.jaato/logs/a11y-audit.jsonl`.
+
+### Timing a model on real steps
+
+How long one agent step takes depends mostly on the model: how fast it reads
+the prompt (screenshot + tree + system prompt) and how fast it writes the tool
+call. To measure that on the hardware you care about (a tablet, a laptop, a
+cloud API), first save some real steps, then replay them.
+
+**1. Save steps** while driving a device as usual:
+
+```bash
+python run_controller.py --dump-steps captures/steps
+```
+
+Every `screen_*` result is written to `captures/steps/step-NNN/` exactly as the
+model receives it:
+- `screen.png`: the set-of-marks screenshot;
+- `result.txt`: the tree text, after label redaction;
+- `system.txt`: the persona plus the platform guide;
+- `tools.json`: the tool definitions;
+- `meta.json`.
+
+These are real screenshots, so keep them local. `captures/` is git-ignored.
+
+**2. Replay them** against any OpenAI-compatible server with
+[`tools/time_model.py`](../tools/time_model.py). It uses only Python's standard
+library, so it runs in Termux too:
+
+```bash
+python3 tools/time_model.py captures/steps --url http://127.0.0.1:8080/v1
+```
+
+For each step it prints how long the model took to read the prompt, how fast
+it wrote, the whole step, and which tool it called. It uses llama.cpp's own
+server-side timings when the server reports them. Two modes:
+- **`cold`:** nothing reused; e.g. the first step of a session.
+- **`warm`:** the system prompt is already cached, as llama.cpp does by
+  default; the steady-state cost of a step.
+
+Other options:
+- `--no-image`: a tree-only step, no screenshot;
+- `--no-tools`: leave the tool definitions out;
+- `--runs N`: repeat each measurement;
+- `--json FILE`: one JSON line per run.
+
+**On an Android tablet**, a vision model under llama.cpp in Termux is the
+quickest test (Termux packages llama.cpp; otherwise build it). It needs a GGUF
+model plus its `mmproj` projector file, and `--jinja` for tool calls:
+
+```bash
+llama-server -m model.gguf --mmproj mmproj.gguf --jinja --port 8080
+python3 time_model.py steps --url http://127.0.0.1:8080/v1
+```
+
+Copy `tools/time_model.py` and the `steps` folder to the tablet; nothing else
+is needed.
 
 ### Local fast path
 
