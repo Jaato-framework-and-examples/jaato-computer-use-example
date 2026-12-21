@@ -22,6 +22,8 @@ See [Where this leaves the design](#where-this-leaves-the-design).
 | `nnapi_probe.c` | Lists the NNAPI devices a native binary can use; times one FULLY_CONNECTED (2048 -> 11008) on each, int8 and fp16, checked against a CPU reference |
 | `layer_nnapi.c` | One whole Qwen2.5-3B layer as a single NNAPI graph, with modes for every experiment below (`ablation`, `interleave`, `overhead`, `fp16`, `fp16check`, `pipeline`, `swaptest`) |
 | `attn_nnapi.c` | Attention alone (128 queries over 3200 keys), in variants that isolate each step |
+| `layer_vk.c`, `shaders/` | One whole Qwen2.5-3B layer on the GPU (Vulkan, fp16), timed per pass and checked against the same reference as `layer_nnapi.c` |
+| `qwen_ref.h`, `vk_util.h` | Shared by the above: test weights and float reference layer; Vulkan setup |
 | `vk_probe.c`, `shaders/` | GPU (Mali-G720) through Vulkan compute: peak fp16 arithmetic, peak read bandwidth, and fp16 matrix-multiply kernels at the same shape as `nnapi_probe.c` |
 | `gemv_q4.c` | CPU generation kernel: 4-bit weights x int8 activations with ARM `sdot`, OpenMP; plus a memory-bandwidth test |
 | `q_eval.py` | Runs the **real** Qwen2.5-3B weights through a numpy model one layer at a time, simulating each quantization scheme where the engine would quantize, and compares predictions with the float model |
@@ -260,6 +262,33 @@ For generation the GPU is no better than the CPU: fp16 weights at the
 bandwidth limit take about 4.9 ms per layer, where the CPU's 4-bit kernel
 reads four times fewer bytes.
 
+### 9. A whole layer on the GPU: correct; attention is the problem (`results/run_layer_vk.txt`)
+
+`layer_vk 10 0 3072`: 13 passes (RMSNorm with fp32 sums, so no x/64 needed;
+fused q/k/v projection; bias + rotary + cache append; causal attention, one
+workgroup per token and head; o projection; residual + RMSNorm; fused
+gate/up; SwiGLU; down projection; residual). Checked against the float
+reference shared with `layer_nnapi.c` (`qwen_ref.h`): cosine 1.00000 on every
+checked row, relative error 0.12-0.21%, new K/V rows cosine 1.00000.
+
+| 128 tokens | GPU layer | of which attention | of which gate/up | NPU layer (fp16) |
+|---|---|---|---|---|
+| empty cache | **27.9 ms** | 1.7 ms | 15.4 ms | 16.9 ms |
+| 3072 cached | **115 ms** | **87.5 ms** | 15.7 ms | 25.7 ms |
+
+- **Attention over a long cache is the bottleneck.** Every one of the 2048
+  workgroups (16 heads x 128 tokens) reads its head's whole K and V cache,
+  although 8 query heads share each KV head and all 128 tokens share the
+  cache: about 3.3 GB read per layer at 3072 cached. That figure comes from
+  the kernel's structure; that these reads are what limits it is not yet
+  measured.
+- **Fusing gate and up made them slower**: 15.4 ms for the fused 2048 ->
+  22016 projection, against 5-6 ms for each one separately (section 8). Not
+  yet explained.
+- Refactor: the reference moved from `layer_nnapi.c` to `qwen_ref.h`; the
+  NPU layer's fp16 check (`layer_nnapi 3 fp16check 3072`) printed identical
+  results before and after.
+
 ## Where this leaves the design
 
 | Part | Measured choice |
@@ -274,10 +303,10 @@ Open options for the layers that do not fit:
   matches the NPU's (section 8). Unmeasured: the other projection shapes
   (2048 -> 2048, 2048 -> 256), attention, RMSNorm and RoPE on the GPU, and
   how much fp16 weight memory the GPU can hold.
-- **GPU only**: the GPU holds the whole model (6.17 GB, section 8), so the NPU
-  is not needed for reading at all. A layer's projections take about 22 ms
-  (split-K) against the NPU's 16.9 ms for a whole layer. Unmeasured:
-  attention, RMSNorm and RoPE on the GPU.
+- **GPU only**: the GPU holds the whole model (6.17 GB, section 8), and a
+  whole layer runs correctly on it (section 9): 27.9 ms with an empty cache,
+  115 ms with 3072 cached, against the NPU's 16.9 and 25.7 ms. Attention over
+  the cache and the fused gate/up projection are the measured gaps.
 - **A smaller model entirely on the NPU**: Qwen2.5-1.5B needs about 2.6 GB
   fp16, over the limit; Qwen2.5-0.5B (about 1 GB) fits, but may be too weak to
   drive the agent (to be measured with `q_eval.py` plus agent tasks).

@@ -1,0 +1,45 @@
+GPU: Mali-G720-Immortalis MC12 | Qwen2.5-3B layer, 128 tokens per step, fp16
+cache 0, 128 tokens: median of 10 runs
+  rmsnorm                     0.19 ms
+  qkv proj (split-K 4)        1.58 ms
+  qkv reduce                  0.25 ms
+  bias + rotary + cache       0.04 ms
+  attention                   1.68 ms
+  o proj (split-K 4)          1.27 ms
+  o reduce                    0.20 ms
+  residual + rmsnorm          0.16 ms
+  gate/up proj               15.39 ms
+  swiglu                      0.67 ms
+  down proj (split-K 8)       6.01 ms
+  down reduce                 0.38 ms
+  residual                    0.05 ms
+  LAYER                      27.88 ms (26.9-28.6 over the runs)
+  check row   0: cosine 1.00000, relative error 0.0012
+  check row   1: cosine 1.00000, relative error 0.0014
+  check row  37: cosine 1.00000, relative error 0.0013
+  check row  64: cosine 1.00000, relative error 0.0012
+  check row  99: cosine 1.00000, relative error 0.0013
+  check row 127: cosine 1.00000, relative error 0.0013
+  worst of 6 rows: cosine 1.00000, relative error 0.0014; new K/V rows cosine >= 1.00000 (OK)
+cache 3072, 128 tokens: median of 10 runs
+  rmsnorm                     0.19 ms
+  qkv proj (split-K 4)        1.65 ms
+  qkv reduce                  0.28 ms
+  bias + rotary + cache       0.04 ms
+  attention                  87.52 ms
+  o proj (split-K 4)          1.37 ms
+  o reduce                    0.20 ms
+  residual + rmsnorm          0.16 ms
+  gate/up proj               15.70 ms
+  swiglu                      0.71 ms
+  down proj (split-K 8)       6.44 ms
+  down reduce                 0.64 ms
+  residual                    0.06 ms
+  LAYER                     115.23 ms (112.6-137.7 over the runs)
+  check row   0: cosine 1.00000, relative error 0.0017
+  check row   1: cosine 1.00000, relative error 0.0018
+  check row  37: cosine 1.00000, relative error 0.0021
+  check row  64: cosine 1.00000, relative error 0.0018
+  check row  99: cosine 1.00000, relative error 0.0019
+  check row 127: cosine 1.00000, relative error 0.0016
+  worst of 6 rows: cosine 1.00000, relative error 0.0021; new K/V rows cosine >= 1.00000 (OK)

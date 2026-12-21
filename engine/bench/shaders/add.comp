@@ -1,0 +1,12 @@
+#version 450
+#include "layer_common.glsl"
+// Residual add: O = A + B over p.M x D values (as f16vec4).
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer BA { f16vec4 A[]; };
+layout(std430, binding = 1) readonly buffer BB { f16vec4 B[]; };
+layout(std430, binding = 2) writeonly buffer BO { f16vec4 O[]; };
+void main() {
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= p.M * D / 4) return;
+  O[i] = f16vec4(vec4(A[i]) + vec4(B[i]));
+}

@@ -1,0 +1,51 @@
+#version 450
+#include "layer_common.glsl"
+// Causal attention, one workgroup per (token m, query head): token m sees cache
+// rows 0..C+m. Scores and softmax in fp32 in shared memory (TMAX rows at most);
+// the output is written transposed for the o projection: O[head*HD + i][m].
+layout(local_size_x = 128) in;
+layout(std430, binding = 0) readonly buffer BQ { float16_t Q[]; };   // [M][NH*HD], already scaled
+layout(std430, binding = 1) readonly buffer BK { f16vec4 K4[]; };    // [NKV][T][HD]
+layout(std430, binding = 2) readonly buffer BV { float16_t V[]; };   // [NKV][T][HD]
+layout(std430, binding = 3) writeonly buffer BO { float16_t O[]; };  // [NH*HD][M]
+shared vec4 qs[HD / 4];
+shared float sc[TMAX];
+shared float red[128];
+void main() {
+  int m = int(gl_WorkGroupID.x), hq = int(gl_WorkGroupID.y), t = int(gl_LocalInvocationID.x);
+  int kv = hq / (NH / NKV), n = p.C + m + 1;
+  qs[t / 4][t % 4] = float(Q[m * NH * HD + hq * HD + t]);
+  barrier();
+  float mx = -1e30;
+  for (int j = t; j < n; j += 128) {
+    int base = (kv * p.T + j) * (HD / 4);
+    float d = 0.0;
+    [[unroll]] for (int c = 0; c < HD / 4; c++) d += dot(vec4(K4[base + c]), qs[c]);
+    sc[j] = d;
+    mx = max(mx, d);
+  }
+  red[t] = mx;
+  barrier();
+  for (int s = 64; s > 0; s >>= 1) {
+    if (t < s) red[t] = max(red[t], red[t + s]);
+    barrier();
+  }
+  mx = red[0];
+  barrier();
+  float sum = 0.0;
+  for (int j = t; j < n; j += 128) {
+    float e = exp(sc[j] - mx);
+    sc[j] = e;
+    sum += e;
+  }
+  red[t] = sum;
+  barrier();
+  for (int s = 64; s > 0; s >>= 1) {
+    if (t < s) red[t] += red[t + s];
+    barrier();
+  }
+  float total = red[0];
+  float acc = 0.0;
+  for (int j = 0; j < n; j++) acc += sc[j] * float(V[(kv * p.T + j) * HD + t]);
+  O[(hq * HD + t) * p.M + m] = float16_t(acc / total);
+}

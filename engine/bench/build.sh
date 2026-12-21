@@ -33,6 +33,12 @@ spv gemm_reg gemm_reg_8x8_mf -DTM=8 -DTN=8 -DBK=32 -DM_FAST
 spv gemm_reg_flat gemm_reg_flat -DBK=32
 spv gemm_splitk gemm_splitk_8x4 -DTM=8 -DTN=4 -DBK=32
 spv reduce_splitk reduce_splitk
+spv rmsnorm_t rmsnorm_t
+spv rmsnorm_t rmsnorm_t_add -DADD
+spv qkv_post qkv_post
+spv attention attention -DTMAX=4096
+spv swiglu_t swiglu_t
+spv add add
 spv gemm_reg_flat gemm_reg_flat_once -DBK=32 -DLOADS_ONCE
 spv gemm_sh gemm_sh_32x64_4x4 -DBM=32 -DBN=64 -DTM=4 -DTN=4 -DBK=32
 spv gemm_sh gemm_sh_64x64_4x4 -DBM=64 -DBN=64 -DTM=4 -DTN=4 -DBK=32
@@ -46,4 +52,5 @@ spv peak peak
 spv stream stream
 (cd build && for f in *.spv; do xxd -i -n "${f%.spv}_spv" "$f"; done) > build/vk_spv.h
 "$CC" -O2 -Wall -Ibuild -o vk_probe vk_probe.c -lvulkan -lm
-echo "built: nnapi_probe attn_nnapi layer_nnapi gemv_q4 vk_probe"
+"$CC" -O2 -Wall -Ibuild -o layer_vk layer_vk.c -lvulkan -lm
+echo "built: nnapi_probe attn_nnapi layer_nnapi gemv_q4 vk_probe layer_vk"

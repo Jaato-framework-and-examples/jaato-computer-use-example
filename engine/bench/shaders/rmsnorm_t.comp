@@ -1,0 +1,43 @@
+#version 450
+#include "layer_common.glsl"
+// RMSNorm per token, written transposed for the next projection:
+// O[i][m] = x[m][i] * rsqrt(mean(x^2) + eps) * G[i]. Squares are summed in fp32,
+// so the residual stream's large values (up to ~3144) cannot overflow and the
+// x/64 rescaling the NPU's fp16 arithmetic needed is unnecessary.
+// With -DADD: x = A + B first, and x is also written to H (the residual stream).
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer BA { float16_t A[]; };
+layout(std430, binding = 1) readonly buffer BG { float16_t G[]; };
+layout(std430, binding = 2) writeonly buffer BO { float16_t O[]; };
+#ifdef ADD
+layout(std430, binding = 3) readonly buffer BB { float16_t B[]; };
+layout(std430, binding = 4) writeonly buffer BH { float16_t H[]; };
+#endif
+const int PER = D / 256;
+shared float red[256];
+void main() {
+  int m = int(gl_WorkGroupID.x), t = int(gl_LocalInvocationID.x);
+  float v[PER];
+  float ss = 0.0;
+  [[unroll]] for (int j = 0; j < PER; j++) {
+    int i = j * 256 + t;
+    float a = float(A[m * D + i]);
+#ifdef ADD
+    a += float(B[m * D + i]);
+    H[m * D + i] = float16_t(a);
+#endif
+    v[j] = a;
+    ss += a * a;
+  }
+  red[t] = ss;
+  barrier();
+  for (int s = 128; s > 0; s >>= 1) {
+    if (t < s) red[t] += red[t + s];
+    barrier();
+  }
+  float r = inversesqrt(red[0] / float(D) + 1e-6);
+  [[unroll]] for (int j = 0; j < PER; j++) {
+    int i = j * 256 + t;
+    O[i * p.M + m] = float16_t(v[j] * r * float(G[i]));
+  }
+}
