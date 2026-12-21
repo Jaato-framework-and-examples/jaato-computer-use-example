@@ -13,6 +13,7 @@
 //
 // Run: adb shell /data/local/tmp/vk_probe [runs] [label filter]
 //      adb shell /data/local/tmp/vk_probe [runs] capacity <floor MB>
+//      adb shell /data/local/tmp/vk_probe [runs] shapes
 // The capacity mode loads Qwen2.5-3B's weight shapes (36 layers x 7 projections,
 // then the tied embedding / lm_head in 8 parts) into GPU buffers until all are
 // held, allocation fails, or MemAvailable would drop below <floor MB>; then
@@ -121,6 +122,136 @@ static VkPipeline make_pipeline(VkPipelineLayout layout, const unsigned char *sp
 }
 
 typedef struct { const char *name; int K, N; } Mat;
+
+// What a timed run needs; filled in by main.
+typedef struct {
+  VkQueue queue;
+  VkCommandBuffer cb;
+  VkFence fence;
+  VkQueryPool qp;
+  float ts_period;
+  VkDescriptorSetLayout dsl;
+  VkPipelineLayout layout;
+} Gpu;
+typedef struct { VkPipeline pl; VkDescriptorSet ds; uint32_t gx, gy; } Pass;
+
+// Records the passes (with a compute barrier between them) and returns the median device time of `runs`.
+static double time_passes(const Gpu *g, const Pass *ps, int np, const int pc[4], int runs) {
+  VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL};
+  CHECK(vkBeginCommandBuffer(g->cb, &bi));
+  vkCmdResetQueryPool(g->cb, g->qp, 0, 2);
+  vkCmdPushConstants(g->cb, g->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(int), pc);
+  vkCmdWriteTimestamp(g->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g->qp, 0);
+  for (int i = 0; i < np; i++) {
+    if (i) {
+      VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT};
+      vkCmdPipelineBarrier(g->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb,
+                           0, NULL, 0, NULL);
+    }
+    vkCmdBindPipeline(g->cb, VK_PIPELINE_BIND_POINT_COMPUTE, ps[i].pl);
+    vkCmdBindDescriptorSets(g->cb, VK_PIPELINE_BIND_POINT_COMPUTE, g->layout, 0, 1, &ps[i].ds, 0, NULL);
+    vkCmdDispatch(g->cb, ps[i].gx, ps[i].gy, 1);
+  }
+  vkCmdWriteTimestamp(g->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g->qp, 1);
+  CHECK(vkEndCommandBuffer(g->cb));
+  double t[64];
+  for (int r = 0; r < runs + 1; r++) {
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &g->cb, 0, NULL};
+    CHECK(vkQueueSubmit(g->queue, 1, &si, g->fence));
+    CHECK(vkWaitForFences(dev, 1, &g->fence, VK_TRUE, UINT64_MAX));
+    CHECK(vkResetFences(dev, 1, &g->fence));
+    uint64_t ts[2];
+    CHECK(vkGetQueryPoolResults(dev, g->qp, 0, 2, sizeof ts, ts, sizeof(uint64_t),
+                                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+    if (r >= 1) t[r - 1] = (ts[1] - ts[0]) * g->ts_period / 1e6;
+  }
+  qsort(t, runs, sizeof(double), cmp_d);
+  return t[runs / 2];
+}
+
+static VkDescriptorSet make_set(const Gpu *g, VkDescriptorPool pool, VkBuffer b0, VkBuffer b1, VkBuffer b2) {
+  VkDescriptorSetAllocateInfo dsai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, pool, 1, &g->dsl};
+  VkDescriptorSet ds;
+  CHECK(vkAllocateDescriptorSets(dev, &dsai, &ds));
+  VkDescriptorBufferInfo dbi[3] = {{b0, 0, VK_WHOLE_SIZE}, {b1, 0, VK_WHOLE_SIZE}, {b2, 0, VK_WHOLE_SIZE}};
+  VkWriteDescriptorSet wr[3];
+  for (int j = 0; j < 3; j++)
+    wr[j] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, ds, j, 0, 1,
+                                   VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &dbi[j], NULL};
+  vkUpdateDescriptorSets(dev, 3, wr, 0, NULL);
+  return ds;
+}
+
+// Worst relative error of Y[M][N] against a double-precision X*W on 32 sampled outputs (Xt[K][M], Wkn[K][N]).
+static double check_outer(const h16 *Xt, const h16 *W, const h16 *Y, int M, int N, int K) {
+  double worst = 0;
+  for (int s = 0; s < 32; s++) {
+    int m = (s * 37) % M, n = (s * 7919) % N;
+    double ref = 0, scale = 0;
+    for (int k = 0; k < K; k++) {
+      double pr = (double)Xt[(size_t)k * M + m] * (double)W[(size_t)k * N + n];
+      ref += pr;
+      scale += fabs(pr);
+    }
+    double e = fabs((double)Y[(size_t)m * N + n] - ref) / (scale / sqrt((double)K) + 1e-9);
+    if (e > worst) worst = e;
+  }
+  return worst;
+}
+
+// Each Qwen2.5-3B projection shape, 128 tokens, through the m-fastest kernel at several tile sizes and
+// through split-K (S partial sums over K/S each, then a reduction pass), with the invocation count of each.
+static int shapes(const Gpu *g, int runs) {
+  const Mat shp[4] = {{"q/o", 2048, 2048}, {"k/v", 2048, 256}, {"gate/up", 2048, 11008}, {"down", 11008, 2048}};
+  const int M = 128, KMAX = 11008, NMAX = 11008, SMAX = 8;
+  Buf bxt = make_buf(sizeof(h16) * (size_t)M * KMAX), bw = make_buf(sizeof(h16) * (size_t)KMAX * 2048),
+      by = make_buf(sizeof(h16) * (size_t)M * NMAX), bp = make_buf(sizeof(float) * (size_t)SMAX * M * NMAX);
+  h16 *Xt = bxt.map, *W = bw.map, *Y = by.map;
+  for (size_t i = 0; i < (size_t)M * KMAX; i++) Xt[i] = (h16)frand();
+  for (size_t i = 0; i < (size_t)KMAX * 2048; i++) W[i] = (h16)(frand() / 45.0f);  // first K*N used as Wkn[K][N]
+  VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 9};
+  VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 3, 1, &ps};
+  VkDescriptorPool pool;
+  CHECK(vkCreateDescriptorPool(dev, &dpi, NULL, &pool));
+  VkDescriptorSet direct = make_set(g, pool, bxt.buf, bw.buf, by.buf), split = make_set(g, pool, bxt.buf, bw.buf, bp.buf),
+                  reduce = make_set(g, pool, bxt.buf, bp.buf, by.buf);
+  struct { const unsigned char *spv; unsigned int len; int TM, TN; const char *label; } direct_k[] = {
+      {gemm_reg_8x4_mf_spv, gemm_reg_8x4_mf_spv_len, 8, 4, "8x4 tile"},
+      {gemm_reg_4x8_mf_spv, gemm_reg_4x8_mf_spv_len, 4, 8, "4x8 tile"},
+      {gemm_reg_4x4_mf_spv, gemm_reg_4x4_mf_spv_len, 4, 4, "4x4 tile"},
+  };
+  VkPipeline dpl[3];
+  for (int v = 0; v < 3; v++) dpl[v] = make_pipeline(g->layout, direct_k[v].spv, direct_k[v].len);
+  VkPipeline spl = make_pipeline(g->layout, gemm_splitk_8x4_spv, gemm_splitk_8x4_spv_len);
+  VkPipeline rpl = make_pipeline(g->layout, reduce_splitk_spv, reduce_splitk_spv_len);
+  printf("128 tokens per projection shape (median of %d runs); every result checked\n", runs);
+  for (int c = 0; c < 4; c++) {
+    int K = shp[c].K, N = shp[c].N;
+    double gflop = 2.0 * M * (double)N * K / 1e9;
+    printf("%s (%d -> %d), %.2f GFLOP:\n", shp[c].name, K, N, gflop);
+    for (int v = 0; v < 3; v++) {
+      int threads = (M / direct_k[v].TM) * (N / direct_k[v].TN), pc[4] = {M, N, K, 1};
+      Pass pa = {dpl[v], direct, (uint32_t)((threads + 63) / 64), 1};
+      memset(Y, 0, sizeof(h16) * M * N);
+      double t = time_passes(g, &pa, 1, pc, runs);
+      double e = check_outer(Xt, W, Y, M, N, K);
+      printf("  %-22s %7d threads | %6.2f ms | %5.0f GFLOPS | error %.3f %s\n", direct_k[v].label, threads, t,
+             gflop / t * 1e3, e, e < 0.05 ? "(OK)" : "(CHECK)");
+    }
+    for (int S = 2; S <= SMAX; S *= 2) {
+      if ((K / S) % 32) continue;
+      int threads = (M / 8) * (N / 4), pc[4] = {M, N, K, S};
+      Pass pa[2] = {{spl, split, (uint32_t)((threads + 63) / 64), (uint32_t)S},
+                    {rpl, reduce, (uint32_t)((M * N / 4 + 63) / 64), 1}};
+      memset(Y, 0, sizeof(h16) * M * N);
+      double t = time_passes(g, pa, 2, pc, runs);
+      double e = check_outer(Xt, W, Y, M, N, K);
+      printf("  8x4 tile, split-K S=%d %7d threads | %6.2f ms | %5.0f GFLOPS | error %.3f %s\n", S, threads * S, t,
+             gflop / t * 1e3, e, e < 0.05 ? "(OK)" : "(CHECK)");
+    }
+  }
+  return 0;
+}
 
 static int capacity(int runs, long floor_mb, VkQueue queue, VkCommandBuffer cb, VkFence fence, VkQueryPool qp,
                     float ts_period, VkDescriptorSetLayout dsl, VkPipelineLayout layout) {
@@ -301,7 +432,7 @@ int main(int argc, char **argv) {
   VkDescriptorSetLayoutCreateInfo dli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 3, b};
   VkDescriptorSetLayout dsl;
   CHECK(vkCreateDescriptorSetLayout(dev, &dli, NULL, &dsl));
-  VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 3 * sizeof(int)};
+  VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(int)};  // M, N, K, S (split-K only)
   VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &dsl, 1, &pcr};
   VkPipelineLayout layout;
   CHECK(vkCreatePipelineLayout(dev, &pli, NULL, &layout));
@@ -323,6 +454,10 @@ int main(int argc, char **argv) {
   if (only && !strcmp(only, "capacity")) {
     if (argc < 4) { printf("usage: vk_probe runs capacity <stop when MemAvailable would fall below this many MB>\n"); return 1; }
     return capacity(runs, atol(argv[3]), queue, cb, fence, qp, props.limits.timestampPeriod, dsl, layout);
+  }
+  if (only && !strcmp(only, "shapes")) {
+    Gpu g = {queue, cb, fence, qp, props.limits.timestampPeriod, dsl, layout};
+    return shapes(&g, runs);
   }
 
   const int K = 2048, N = 11008, MMAX = 128;

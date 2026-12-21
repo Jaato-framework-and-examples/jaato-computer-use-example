@@ -1,0 +1,38 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+// Split-K version of gemm_reg.comp with -DM_FAST: invocation row s
+// (gl_GlobalInvocationID.y, 0..S-1) sums inputs k in [s*K/S, (s+1)*K/S) only
+// and writes its fp32 partial block to P[s][M][N]; reduce_splitk.comp adds the
+// S partials into Y. Multiplies the invocation count by S for shapes with few
+// outputs. K/S must be a multiple of BK.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer BX { f16vec4 X[]; };   // Xt[K][M]
+layout(std430, binding = 1) readonly buffer BW { f16vec4 W[]; };   // Wkn[K][N]
+layout(std430, binding = 2) writeonly buffer BP { vec4 P[]; };     // P[S][M][N]
+layout(push_constant) uniform Pc { int M; int N; int K; int S; } p;
+void main() {
+  int id = int(gl_GlobalInvocationID.x), s = int(gl_GlobalInvocationID.y), mblocks = p.M / TM;
+  int m0 = (id % mblocks) * TM, n0 = (id / mblocks) * TN;
+  if (n0 >= p.N) return;
+  int M4 = p.M / 4, N4 = p.N / 4, KS = p.K / p.S;
+  vec4 acc[TM][TN / 4];
+  [[unroll]] for (int i = 0; i < TM; i++) [[unroll]] for (int j = 0; j < TN / 4; j++) acc[i][j] = vec4(0.0);
+  for (int kb = s * KS; kb < (s + 1) * KS; kb += BK) {
+    f16vec4 part[TM][TN / 4];
+    [[unroll]] for (int i = 0; i < TM; i++) [[unroll]] for (int j = 0; j < TN / 4; j++) part[i][j] = f16vec4(0.0hf);
+    for (int k = kb; k < kb + BK; k++) {
+      f16vec4 w[TN / 4];
+      [[unroll]] for (int j = 0; j < TN / 4; j++) w[j] = W[k * N4 + n0 / 4 + j];
+      [[unroll]] for (int i4 = 0; i4 < TM / 4; i4++) {
+        f16vec4 x = X[k * M4 + m0 / 4 + i4];
+        [[unroll]] for (int c = 0; c < 4; c++)
+          [[unroll]] for (int j = 0; j < TN / 4; j++) part[i4 * 4 + c][j] = fma(f16vec4(x[c]), w[j], part[i4 * 4 + c][j]);
+      }
+    }
+    [[unroll]] for (int i = 0; i < TM; i++) [[unroll]] for (int j = 0; j < TN / 4; j++) acc[i][j] += vec4(part[i][j]);
+  }
+  [[unroll]] for (int i = 0; i < TM; i++)
+    [[unroll]] for (int j = 0; j < TN / 4; j++) P[((s * p.M + m0 + i) * p.N + n0) / 4 + j] = acc[i][j];
+}

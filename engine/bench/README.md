@@ -236,9 +236,25 @@ Through every one of those matrices, 128 tokens (all results correct):
 | one layer, all 7 | 49 ms mean (36-58 over the 36 layers) | |
 | lm_head (2048 -> 151936, 8 parts) | 106 ms | |
 
-The kernel tuned on the gate/up shape is slow on the others, whose output
-count is small. The 2048-output shapes give the kernel 8192 threads, against
-44,032 for gate/up; whether that is the cause is not yet measured.
+The kernel tuned on the gate/up shape was slow on the others, whose output
+count is small. **Split-K fixes them** (`results/run_vk_shapes.txt`,
+`vk_probe 10 shapes`): S groups of threads each sum 1/S of the inputs into
+fp32 partials (`gemm_splitk.comp`), and a second pass adds them
+(`reduce_splitk.comp`):
+
+| Projection | 8x4 tile | Best | Variant |
+|---|---|---|---|
+| q, o (2048 -> 2048) | 5.48 ms | **1.52 ms** | split-K, S=4 |
+| k, v (2048 -> 256) | 1.57 ms | **0.55 ms** | split-K, S=8 |
+| gate, up (2048 -> 11008) | 6.27 ms | 6.16 ms | split-K, S=4 (no real gain) |
+| down (11008 -> 2048) | 25.9 ms | **5.90 ms** | split-K, S=8 |
+| **one layer, all 7** | 49 ms (capacity run) | **about 22 ms** | |
+
+The thread count explains part of it, not all: at the same 16,384 threads,
+down took 29.5 ms with a smaller 4x4 tile but 17.5 ms with split-K S=2. More
+threads help only when each keeps its larger tile; split-K adds threads
+without shrinking the tile. Times vary between runs (gate/up: 4.3-5.2 ms in
+the probe runs, 6.2-6.3 ms here).
 
 For generation the GPU is no better than the CPU: fp16 weights at the
 bandwidth limit take about 4.9 ms per layer, where the CPU's 4-bit kernel
@@ -259,9 +275,9 @@ Open options for the layers that do not fit:
   (2048 -> 2048, 2048 -> 256), attention, RMSNorm and RoPE on the GPU, and
   how much fp16 weight memory the GPU can hold.
 - **GPU only**: the GPU holds the whole model (6.17 GB, section 8), so the NPU
-  is not needed for reading at all. Its projections take 49 ms per layer
-  today against the NPU's 16.9 ms for a whole layer, because the kernel is
-  only fast on the gate/up shape.
+  is not needed for reading at all. A layer's projections take about 22 ms
+  (split-K) against the NPU's 16.9 ms for a whole layer. Unmeasured:
+  attention, RMSNorm and RoPE on the GPU.
 - **A smaller model entirely on the NPU**: Qwen2.5-1.5B needs about 2.6 GB
   fp16, over the limit; Qwen2.5-0.5B (about 1 GB) fits, but may be too weak to
   drive the agent (to be measured with `q_eval.py` plus agent tasks).
