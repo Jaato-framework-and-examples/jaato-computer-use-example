@@ -1,0 +1,18 @@
+-- cache 0, as before
+  M=128 tokens, cache=0: 63 ops on NPU | compile 875 ms | layer median 12.62 ms (min 12.07, max 13.12)
+      check vs float reference: worst cosine 0.99931, worst relative RMS error 0.0372 (OK)
+-- cache 3072, as before
+  M=128 tokens, cache=3072: 65 ops on NPU | compile 932 ms | layer median 29.70 ms (min 26.90, max 31.33)
+      check vs float reference: worst cosine 0.99951, worst relative RMS error 0.0314 (OK)
+-- cache 3072, scale folded into q weights
+  M=128 tokens, cache=3072: 64 ops on NPU | compile 953 ms | layer median 27.51 ms (min 25.81, max 29.99)
+      check vs float reference: worst cosine 0.99954, worst relative RMS error 0.0303 (OK)
+-- cache 3072, folded, no mask
+  M=128 tokens, cache=3072: 63 ops on NPU | compile 885 ms | layer median 25.60 ms (min 23.81, max 27.93)
+      (timing only: graph deliberately incomplete)
+-- cache 3072, folded, no mask, no softmax
+  M=128 tokens, cache=3072: 62 ops on NPU | compile 878 ms | layer median 18.31 ms (min 16.78, max 19.68)
+      (timing only: graph deliberately incomplete)
+-- cache 0, scale folded into q weights
+  M=128 tokens, cache=0: 62 ops on NPU | compile 865 ms | layer median 12.61 ms (min 11.25, max 12.83)
+      check vs float reference: worst cosine 0.99935, worst relative RMS error 0.0360 (OK)

@@ -1,0 +1,27 @@
+calibration: 384 tokens; eval: eval_agent_step.txt 512 tokens, eval_readme.txt 512 tokens
+calibrated in 129 s
+widest projection inputs (max |value|): 2.down.in 5430.9, 30.down.in 1751.7, 35.down.in 1437.6, 1.up.in 460.1, 1.gate.in 460.1
+  layer 6/36 (257 s)
+  layer 12/36 (381 s)
+  layer 18/36 (507 s)
+  layer 24/36 (636 s)
+  layer 30/36 (764 s)
+  layer 36/36 (880 s)
+
+eval_agent_step.txt: 512 tokens, reference perplexity 3.18
+  scheme                                           mean KL  top-1 agree  perplexity
+  S1 int8 W per-matrix, float act                   0.0447        93.9%        3.27
+  S2 int8 W per-channel, float act                  0.0022        97.5%        3.22
+  S3 int8 W per-matrix + int8 static act (NNAPI FC)    0.6535        74.4%        5.42
+  S4 int8 W per-channel + int8 static act (conv)    0.6510        75.2%        5.73
+  S5 4-bit W/32 + int8 act/32 (CPU kernel)          0.0992        90.2%        3.24
+
+eval_readme.txt: 512 tokens, reference perplexity 34.88
+  scheme                                           mean KL  top-1 agree  perplexity
+  S1 int8 W per-matrix, float act                   0.0518        88.5%       37.57
+  S2 int8 W per-channel, float act                  0.0029        96.7%       34.86
+  S3 int8 W per-matrix + int8 static act (NNAPI FC)    1.4317        46.1%      161.70
+  S4 int8 W per-channel + int8 static act (conv)    1.2715        49.2%      133.97
+  S5 4-bit W/32 + int8 act/32 (CPU kernel)          0.1899        72.3%       42.08
+
+total 1711 s

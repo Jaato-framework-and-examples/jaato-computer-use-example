@@ -1,0 +1,8 @@
+-- cache 3072, folded (full attention)
+  M=128 tokens, cache=3072:       timing medians: wall 25.33 ms | in driver 21.95 ms | on hardware 21.77 ms
+64 ops on NPU | compile 1052 ms | layer median 25.33 ms (min 22.25, max 29.40)
+      check vs float reference: worst cosine 0.99949, worst relative RMS error 0.0321 (OK)
+-- cache 3072, folded, no softmax (timing only)
+  M=128 tokens, cache=3072:       timing medians: wall 25.79 ms | in driver 21.00 ms | on hardware 20.70 ms
+63 ops on NPU | compile 898 ms | layer median 25.79 ms (min 22.26, max 29.62)
+      (timing only: graph deliberately incomplete)

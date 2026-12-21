@@ -1,0 +1,18 @@
+threads=1 | check vs scalar reference: worst relative error 7.12e-06 (OK)
+memory read bandwidth (1 GiB, 1 threads): 38.0 GB/s
+one layer's projections (q,k,v,o,gate,up,down; 43.4 MB of 4-bit weights): 3.370 ms -> 12.9 GB/s
+lm_head (175.0 MB): 13.507 ms -> 13.0 GB/s
+projections for one token, 36 layers + lm_head: 134.8 ms -> 7.4 tokens/s (attention not included)
+
+threads=4 | check vs scalar reference: worst relative error 7.12e-06 (OK)
+memory read bandwidth (1 GiB, 4 threads): 46.9 GB/s
+one layer's projections (q,k,v,o,gate,up,down; 43.4 MB of 4-bit weights): 1.501 ms -> 28.9 GB/s
+lm_head (175.0 MB): 6.221 ms -> 28.1 GB/s
+projections for one token, 36 layers + lm_head: 60.3 ms -> 16.6 tokens/s (attention not included)
+
+threads=8 | check vs scalar reference: worst relative error 7.12e-06 (OK)
+memory read bandwidth (1 GiB, 8 threads): 44.6 GB/s
+one layer's projections (q,k,v,o,gate,up,down; 43.4 MB of 4-bit weights): 1.131 ms -> 38.3 GB/s
+lm_head (175.0 MB): 4.283 ms -> 40.9 GB/s
+projections for one token, 36 layers + lm_head: 45.0 ms -> 22.2 tokens/s (attention not included)
+

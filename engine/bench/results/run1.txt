@@ -1,0 +1,46 @@
+NNAPI runtime feature level: 1000008
+4 NNAPI device(s) visible to this process:
+  [0] mtk-dsp_shim                 type=accelerator feature-level=1000008 version=7.2.4
+  [1] mtk-mdla_shim                type=accelerator feature-level=1000008 version=7.2.4
+  [2] mtk-neuron_shim              type=accelerator feature-level=1000008 version=7.2.4
+  [3] nnapi-reference              type=cpu         feature-level=1000008 version=X926BXXUBEZK4
+
+== mtk-dsp_shim: FULLY_CONNECTED 2048 -> 11008
+  int8, 128-token prompt chunk
+    not supported by this device
+  int8, 1 token (generation)
+    not supported by this device
+  fp16, 128-token prompt chunk
+    not supported by this device
+  fp16, 1 token (generation)
+    not supported by this device
+
+== mtk-mdla_shim: FULLY_CONNECTED 2048 -> 11008
+  int8, 128-token prompt chunk
+    compile 579 ms | run median 5.17 ms (min 3.92, max 6.34) | 1116 GOPS | max error 0 steps (OK)
+  int8, 1 token (generation)
+    compile 530 ms | run median 1.48 ms (min 1.27, max 2.04) | 30 GOPS | max error 0 steps (OK)
+  fp16, 128-token prompt chunk
+    compile 536 ms | run median 5.48 ms (min 4.94, max 6.65) | 1054 GOPS | max error 0.000228 (OK)
+  fp16, 1 token (generation)
+    compile 519 ms | run median 1.54 ms (min 1.50, max 1.66) | 29 GOPS | max error 0.000261 (OK)
+
+== mtk-neuron_shim: FULLY_CONNECTED 2048 -> 11008
+  int8, 128-token prompt chunk
+    compile 507 ms | run median 2.41 ms (min 2.35, max 2.47) | 2393 GOPS | max error 0 steps (OK)
+  int8, 1 token (generation)
+    compile 509 ms | run median 1.03 ms (min 0.99, max 1.23) | 44 GOPS | max error 0 steps (OK)
+  fp16, 128-token prompt chunk
+    compile 522 ms | run median 5.19 ms (min 5.01, max 6.42) | 1112 GOPS | max error 0.000242 (OK)
+  fp16, 1 token (generation)
+    compile 520 ms | run median 1.65 ms (min 1.59, max 1.76) | 27 GOPS | max error 0.000221 (OK)
+
+== nnapi-reference: FULLY_CONNECTED 2048 -> 11008
+  int8, 128-token prompt chunk
+    compile 3 ms | run median 27.63 ms (min 23.62, max 31.39) | 209 GOPS | max error 0 steps (OK)
+  int8, 1 token (generation)
+    compile 0 ms | run median 1.62 ms (min 1.56, max 1.71) | 28 GOPS | max error 0 steps (OK)
+  fp16, 128-token prompt chunk
+    compile 0 ms | run median 151.32 ms (min 129.58, max 157.06) | 38 GOPS | max error 0.000242 (OK)
+  fp16, 1 token (generation)
+    compile 0 ms | run median 36.14 ms (min 32.39, max 37.20) | 1 GOPS | max error 0.000434 (OK)

@@ -1,0 +1,15 @@
+thermal before: Thermal Status: 0 	  25.4 °C AP 	  25.7 °C SKIN 
+== interleaved: M=128 tokens, cache=3072, 30 rounds x 5 variants
+  variant                                      wall p10/p50/p90       driver p10/p50/p90     hardware p10/p50/p90  
+  as before (scale pass)                        23.68/ 26.90/ 30.25    21.65/ 23.32/ 25.49    21.57/ 23.17/ 25.30
+  scale folded                                  22.65/ 26.04/ 30.53    20.84/ 22.81/ 25.39    20.70/ 22.68/ 25.21
+  folded, no mask (timing only)                 20.45/ 25.25/ 27.82    18.54/ 20.75/ 22.21    18.47/ 20.61/ 22.01
+  folded, no softmax (timing only)              19.54/ 26.14/ 28.48    17.51/ 21.74/ 23.01    17.41/ 21.57/ 22.79
+  folded, no mask, no softmax (timing only)     17.89/ 24.29/ 27.42    15.97/ 20.45/ 21.94    15.78/ 20.28/ 21.73
+  check as before (scale pass)                 worst cosine 0.99948 (OK)
+  check scale folded                           worst cosine 0.99947 (OK)
+== interleaved: M=128 tokens, cache=0, 30 rounds x 1 variants
+  variant                                      wall p10/p50/p90       driver p10/p50/p90     hardware p10/p50/p90  
+  cache 0, scale folded                         11.69/ 12.04/ 20.00    10.94/ 11.24/ 17.44    10.87/ 11.15/ 17.11
+  check cache 0, scale folded                  worst cosine 0.99933 (OK)
+thermal after: Thermal Status: 0 	  26.7 °C AP 	  25.9 °C SKIN 

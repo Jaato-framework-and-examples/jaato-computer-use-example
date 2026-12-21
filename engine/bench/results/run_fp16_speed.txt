@@ -1,0 +1,26 @@
+thermal before: Thermal Status: 0 	  26.0 °C AP 	  26.5 °C SKIN 
+== interleaved: M=128 tokens, cache=0, 30 rounds x 3 variants
+  variant                                      wall p10/p50/p90       driver p10/p50/p90     hardware p10/p50/p90  
+  int8 projections                              13.00/ 16.32/ 17.14    12.73/ 15.76/ 16.44    12.60/ 15.52/ 16.21
+  fp16 projections                              15.41/ 16.87/ 18.29    15.19/ 16.16/ 17.73    15.12/ 15.97/ 17.53
+  fp16 projections, RMSNorm on x/64             15.79/ 17.68/ 20.20    15.52/ 17.03/ 19.50    15.44/ 16.87/ 19.29
+  check int8 projections                       worst cosine 0.99933 (OK)
+  check fp16 projections                       worst cosine 0.93193 (MISMATCH)
+  check fp16 projections, RMSNorm on x/64      worst cosine 0.93193 (MISMATCH)
+== interleaved: M=128 tokens, cache=3072, 30 rounds x 3 variants
+  variant                                      wall p10/p50/p90       driver p10/p50/p90     hardware p10/p50/p90  
+  int8 projections                              21.91/ 23.98/ 25.31    21.44/ 23.12/ 24.16    21.30/ 22.93/ 23.86
+  fp16 projections                              24.18/ 25.66/ 28.13    23.71/ 24.73/ 26.89    23.55/ 24.51/ 26.60
+  fp16 projections, RMSNorm on x/64             24.98/ 26.72/ 27.95    24.10/ 25.72/ 26.99    23.93/ 25.45/ 26.68
+  check int8 projections                       worst cosine 0.99947 (OK)
+  check fp16 projections                       worst cosine 0.99918 (OK)
+  check fp16 projections, RMSNorm on x/64      worst cosine 0.99918 (OK)
+== interleaved: M=1 tokens, cache=3072, 30 rounds x 3 variants
+  variant                                      wall p10/p50/p90       driver p10/p50/p90     hardware p10/p50/p90  
+  int8 projections                               3.79/  4.93/  6.41     3.52/  4.39/  5.53     3.41/  4.20/  5.23
+  fp16 projections                               5.54/  6.74/  8.37     5.23/  6.20/  7.53     5.15/  6.04/  7.24
+  fp16 projections, RMSNorm on x/64              5.49/  7.67/  8.24     5.25/  6.88/  7.28     5.16/  6.64/  7.00
+  check int8 projections                       worst cosine 0.99954 (OK)
+  check fp16 projections                       worst cosine 0.99917 (OK)
+  check fp16 projections, RMSNorm on x/64      worst cosine 0.99917 (OK)
+thermal after: Thermal Status: 0 	  30.4 °C AP 	  27.8 °C SKIN 

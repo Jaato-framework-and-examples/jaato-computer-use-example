@@ -1,0 +1,8 @@
+fp16 graph (scale not folded), cache=0, M=128: per-row cosine (lowest 6 rows by NPU vs CPU device)
+  row  37: NPU vs CPU-device 1.00000 | NPU vs my ref 1.00000 | CPU-device vs my ref 1.00000
+  row  12: NPU vs CPU-device 1.00000 | NPU vs my ref 1.00000 | CPU-device vs my ref 1.00000
+  row  17: NPU vs CPU-device 1.00000 | NPU vs my ref 1.00000 | CPU-device vs my ref 1.00000
+  row  20: NPU vs CPU-device 1.00000 | NPU vs my ref 1.00000 | CPU-device vs my ref 1.00000
+  row  63: NPU vs CPU-device 1.00000 | NPU vs my ref 1.00000 | CPU-device vs my ref 1.00000
+  row  24: NPU vs CPU-device 1.00000 | NPU vs my ref 1.00000 | CPU-device vs my ref 1.00000
+  all rows NPU vs CPU-device: min 1.00000, mean 1.00000

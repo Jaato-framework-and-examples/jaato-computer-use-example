@@ -1,0 +1,28 @@
+fp16 graph, cache=0, M=128: per-row cosine (lowest 6 rows by NPU vs CPU device)
+  row   4: NPU vs CPU-device 1.00000 | NPU vs my ref 0.85907 | CPU-device vs my ref 0.85917
+           kv head 0: K cosine 1.00000, V cosine 1.00000
+           kv head 1: K cosine 1.00000, V cosine 1.00000
+  row   9: NPU vs CPU-device 1.00000 | NPU vs my ref 0.89964 | CPU-device vs my ref 0.89967
+           kv head 0: K cosine 1.00000, V cosine 1.00000
+           kv head 1: K cosine 1.00000, V cosine 1.00000
+  row  15: NPU vs CPU-device 1.00000 | NPU vs my ref 0.90950 | CPU-device vs my ref 0.90956
+           kv head 0: K cosine 1.00000, V cosine 1.00000
+           kv head 1: K cosine 1.00000, V cosine 1.00000
+  row  29: NPU vs CPU-device 1.00000 | NPU vs my ref 0.90856 | CPU-device vs my ref 0.90854
+           kv head 0: K cosine 1.00000, V cosine 1.00000
+           kv head 1: K cosine 1.00000, V cosine 1.00000
+  row   8: NPU vs CPU-device 1.00000 | NPU vs my ref 0.88378 | CPU-device vs my ref 0.88383
+int8 graph, cache=0, M=128: per-row cosine (lowest 6 rows by NPU vs CPU device)
+  row  62: NPU vs CPU-device 0.99913 | NPU vs my ref 0.99927 | CPU-device vs my ref 0.99927
+           kv head 0: K cosine 0.99992, V cosine 0.99994
+           kv head 1: K cosine 0.99998, V cosine 0.99997
+  row  38: NPU vs CPU-device 0.99919 | NPU vs my ref 0.99928 | CPU-device vs my ref 0.99936
+           kv head 0: K cosine 0.99995, V cosine 0.99995
+           kv head 1: K cosine 0.99994, V cosine 0.99995
+  row  67: NPU vs CPU-device 0.99922 | NPU vs my ref 0.99932 | CPU-device vs my ref 0.99935
+           kv head 0: K cosine 0.99995, V cosine 0.99998
+           kv head 1: K cosine 0.99996, V cosine 0.99996
+  row  79: NPU vs CPU-device 0.99922 | NPU vs my ref 0.99932 | CPU-device vs my ref 0.99938
+           kv head 0: K cosine 0.99994, V cosine 0.99996
+           kv head 1: K cosine 0.99996, V cosine 0.99995
+  row 119: NPU vs CPU-device 0.99923 | NPU vs my ref 0.99931 | CPU-device vs my ref 0.99946

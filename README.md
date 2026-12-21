@@ -28,6 +28,7 @@ docs/
 android-bridge/                Android AccessibilityService (Kotlin) — a device half
 windows-bridge/                Windows desktop bridge (.NET / UIA) — a device half
 controller/                    the LLM controller (Python) — the mind, shared by both
+engine/bench/                  on-device engine benchmarks for the tablet (NPU via NNAPI, CPU kernels)
 tools/
   e2e_daemon.py                minimal harness: enough "mind" to exercise the wire by hand
   time_model.py                time a model on agent steps saved with --dump-steps

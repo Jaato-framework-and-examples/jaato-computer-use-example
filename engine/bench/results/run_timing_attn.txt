@@ -1,0 +1,10 @@
+attention: 2 KV heads x 1024 query rows over 3200 keys (head dim 128), 3.36 GFLOP in the two matmuls
+
+baseline: QK^T, x scale, + mask, softmax, x V          16.15 ms wall | driver 12.14 | hardware 11.86  | check: worst cosine 1.0000 (OK)
+scale folded into Q (no x scale pass)                  12.19 ms wall | driver 9.48 | hardware 9.36  | check: worst cosine 1.0000 (OK)
+  ... and no mask                                       9.39 ms wall | driver 7.07 | hardware 6.98
+  ... and no softmax (just the two matmuls)             6.37 ms wall | driver 4.08 | hardware 4.00
+int8 QK^T, fp16 softmax and x V (scale folded)         10.86 ms wall | driver 8.95 | hardware 8.87  | check: worst cosine 0.9995 (OK)
+scale folded + concat of new K/V inside the graph      10.59 ms wall | driver 8.66 | hardware 8.58  | check: worst cosine 1.0000 (OK)
+scale folded, K cache pre-transposed (no adj_y)      [4 ops supported on NPU]   10.89 ms wall | driver 9.01 | hardware 8.93  | check: worst cosine 1.0000 (OK)
+scale folded, per-head FULLY_CONNECTED (K, V^T as weights) [20 ops supported on NPU]   14.49 ms wall | driver 11.97 | hardware 11.88  | check: worst cosine 1.0000 (OK)

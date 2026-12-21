@@ -1,0 +1,19 @@
+=== run 1
+swap test: 2 groups of 6 layers, each group freed before the next; cache /data/local/tmp/nncache2; weights by pointer
+  MemAvailable at start: 9205 MB
+  group 1 (layers 1-6) loaded and ran: compile/load per layer min 2601 / mean 2691 / max 2796 ms | MemAvailable 5489 MB
+  group 1 freed in 80 ms | MemAvailable 8211 MB
+  group 2 (layers 7-12) loaded and ran: compile/load per layer min 2613 / mean 2694 / max 2822 ms | MemAvailable 5516 MB
+  group 2 freed in 78 ms | MemAvailable 7994 MB
+  cache-load failures in this run: 24
+  serializer errors: 12
+  cache files: 36, size 1.7G
+=== run 2
+swap test: 2 groups of 6 layers, each group freed before the next; cache /data/local/tmp/nncache2; weights by pointer
+  MemAvailable at start: 9338 MB
+  group 1 (layers 1-6) loaded and ran: compile/load per layer min 799 / mean 884 / max 995 ms | MemAvailable 5512 MB
+  group 1 freed in 144 ms | MemAvailable 9324 MB
+  group 2 (layers 7-12) loaded and ran: compile/load per layer min 796 / mean 834 / max 907 ms | MemAvailable 5528 MB
+  group 2 freed in 144 ms | MemAvailable 9348 MB
+  cache-load failures in this run: 12
+  serializer errors: 0

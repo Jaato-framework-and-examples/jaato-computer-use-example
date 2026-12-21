@@ -1,0 +1,23 @@
+calibration: 384 tokens; eval: eval_agent_step.txt 512 tokens, eval_readme.txt 512 tokens
+calibrated in 105 s
+widest projection inputs (max |value|): 2.down.in 5430.9, 30.down.in 1751.7, 35.down.in 1437.6, 1.up.in 460.1, 1.gate.in 460.1
+  layer 6/36 (178 s)
+  layer 12/36 (249 s)
+  layer 18/36 (325 s)
+  layer 24/36 (398 s)
+  layer 30/36 (467 s)
+  layer 36/36 (540 s)
+
+eval_agent_step.txt: 512 tokens, reference perplexity 3.18
+  scheme                                           mean KL  top-1 agree  perplexity
+  S6 fp16 everywhere, naive RMSNorm (x*x)          10.0445         6.4%    60674.41
+  S7 fp16 everywhere, RMSNorm on x/64               0.0010        99.0%        3.19
+
+eval_readme.txt: 512 tokens, reference perplexity 34.88
+  scheme                                           mean KL  top-1 agree  perplexity
+  S6 fp16 everywhere, naive RMSNorm (x*x)           4.4064        23.0%     2292.72
+  S7 fp16 everywhere, RMSNorm on x/64               0.0013        98.2%       34.88
+
+S6: largest |residual| entering a layer: 2776.0
+S7: largest |residual| entering a layer: 3144.0
+total 926 s

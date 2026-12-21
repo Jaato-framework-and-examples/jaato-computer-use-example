@@ -1,0 +1,186 @@
+# On-device engine benchmarks (Galaxy Tab S10 Ultra, MediaTek Dimensity 9300+)
+
+Evidence for running the computer-use agent's model **on the tablet itself**,
+with a custom engine: what the NPU can be used for, how fast it is, whether its
+number formats keep the model intact, and whether the whole model fits. Everything
+here was measured on a Samsung Galaxy Tab S10 Ultra (SM-X926B, MT6989, Android 17,
+16 GB RAM) over adb, or simulated on a Linux host with the real model weights.
+
+Target model: **Qwen2.5-3B-Instruct** (36 layers, hidden 2048, 16 query / 2 KV
+heads of 128, MLP 11008, vocabulary 151936).
+
+## Status
+
+**The NPU cannot hold the whole model**, and reloading layers costs too much to
+work around that. The design is open: a hybrid with the GPU, or a smaller model.
+See [Where this leaves the design](#where-this-leaves-the-design).
+
+## Contents
+
+| File | What it is |
+|---|---|
+| `nnapi_probe.c` | Lists the NNAPI devices a native binary can use; times one FULLY_CONNECTED (2048 -> 11008) on each, int8 and fp16, checked against a CPU reference |
+| `layer_nnapi.c` | One whole Qwen2.5-3B layer as a single NNAPI graph, with modes for every experiment below (`ablation`, `interleave`, `overhead`, `fp16`, `fp16check`, `pipeline`, `swaptest`) |
+| `attn_nnapi.c` | Attention alone (128 queries over 3200 keys), in variants that isolate each step |
+| `gemv_q4.c` | CPU generation kernel: 4-bit weights x int8 activations with ARM `sdot`, OpenMP; plus a memory-bandwidth test |
+| `q_eval.py` | Runs the **real** Qwen2.5-3B weights through a numpy model one layer at a time, simulating each quantization scheme where the engine would quantize, and compares predictions with the float model |
+| `build.sh` | Cross-compiles the four benchmarks (`ANDROID_NDK=... ./build.sh`) |
+| `results/` | Raw output of every run quoted below |
+
+The sources are the final versions; some early result files came from earlier
+versions of the same programs (noted where it matters).
+
+## Running
+
+```bash
+ANDROID_NDK=/path/to/ndk ./build.sh
+adb push layer_nnapi /data/local/tmp/
+adb shell /data/local/tmp/layer_nnapi 30 fp16        # e.g. int8 vs fp16, interleaved
+```
+
+`layer_nnapi [runs] [mode ...]`: no mode runs the basic layer timings; the
+modes are listed in `main()`.
+
+`q_eval.py` needs the model's safetensors files (about 6 GB) and a venv with
+`numpy` and `tokenizers<1` (1.0.0 is a pre-release with a different API):
+
+```bash
+python3 -m venv qvenv && qvenv/bin/pip install numpy 'tokenizers<1'
+SCHEMES=S0,S7 qvenv/bin/python -I q_eval.py WEIGHTS_DIR tokenizer.json calib.txt eval1.txt [eval2.txt]
+```
+
+It streams one layer at a time (about 400 MB resident), because the host it was
+developed on had only about 2 GB free.
+
+## Findings
+
+### 1. The NPU is reachable only through NNAPI
+
+- No direct access: `/dev/apusys`, `/dev/apuext`, `/dev/apusys_apummu` and
+  `/dev/apusys_sapu` all refuse `open` from adb's `shell` context, even
+  `/dev/apuext`, whose Unix permissions allow reading, so SELinux blocks it.
+  Apps run in a stricter context. Bare-metal NPU code would need root.
+- NNAPI exposes `mtk-mdla_shim`, `mtk-neuron_shim` and `mtk-dsp_shim`
+  (feature level 8) to a plain native binary (`results/run1.txt`). MediaTek's
+  Neuron Runtime API is reserved for vendor-partition software, by MediaTek's
+  own documentation.
+
+### 2. Single matrix multiply (`results/run1.txt`, `run2.txt`)
+
+FULLY_CONNECTED 2048 -> 11008, results exact against a CPU reference:
+
+| | NPU (`mtk-neuron_shim`) | CPU (`nnapi-reference`) |
+|---|---|---|
+| int8, 128 rows | 2.41 ms (2.4 TOPS) | 27.6 ms |
+| int8, 1024 rows | 14.1 ms (3.3 TOPS) | - |
+| int8, 1 row | 1.03 ms | 1.62 ms |
+| fp16, 128 rows | 5.19 ms (1.1 TFLOPS) | 151 ms |
+
+The DSP device does not accept the operation.
+
+### 3. A whole layer on the NPU (`results/run_layer.txt`, `run_interleave.txt`)
+
+All 63-65 operations run on the NPU and match a float reference. Reading
+(128 tokens): about 12-13 ms per layer with nothing cached, 23-27 ms with
+3072 cached. Attention over the cache accounts for the difference:
+
+- attention alone (`results/run_attn2.txt`, `run_timing_attn.txt`): two
+  matmuls about 4 ms (hardware time), softmax about 3, mask about 2.4, the
+  1/sqrt(d) pass about 0.5 (removed by folding it into the q weights);
+- 8-bit QK^T, pre-transposed K and per-head FULLY_CONNECTED forms gave no gain.
+
+Run-to-run variation is several ms (about 10% even interleaved, with no
+throttling), so only interleaved measurements (`interleave` mode: every
+variant in turn, 30 rounds) are trusted. An earlier non-interleaved result
+("softmax costs 7.3 ms inside the layer") did not reproduce and was withdrawn.
+
+### 4. Per-call overhead (`results/run_overhead.txt`)
+
+Creating an execution per call and passing ordinary memory costs 5.9 ms per
+reading call and 1.7 ms per generation call outside the driver. Shared memory
+(`ANeuralNetworksMemory`) or a reusable execution plus burst each cut it to
+about 1.3-1.5 ms (0.4-0.5 ms for generation). Shared memory is the form the
+engine needs anyway (the KV cache lives there; layers chain without copies).
+
+### 5. Generation belongs on the CPU (`results/run_gemv.txt`)
+
+The 4-bit CPU kernel (8 threads) reads weights at 38 GB/s, against 44.6 GB/s for
+plain memory reads. One token's projections for all 36 layers plus lm_head take
+45 ms, about **22 tokens/s** (attention excluded). The NPU managed about
+6 tokens/s for generation (3.7 ms per layer plus lm_head).
+
+### 6. NNAPI's int8 destroys the model; fp16 is lossless with one fix (`results/run_qeval.txt`, `run_qeval_fp16.txt`)
+
+Real weights, 512-token texts, against the float model (KL divergence, top-1
+agreement, perplexity; agent step = system prompt plus a screen's element list):
+
+| Scheme | Agent step | README text |
+|---|---|---|
+| float reference | ppl 3.18 | ppl 34.88 |
+| int8 weights per channel, float activations | KL 0.002, 97.5% | KL 0.003, 96.7% |
+| **NNAPI int8** (static per-tensor activations) | **KL 0.65, 74.4%, ppl 5.42** | **KL 1.43, 46.1%, ppl 161.7** |
+| int8 via 1x1 conv (per-channel weights) | KL 0.65, 75.2% | KL 1.27, 49.2% |
+| CPU 4-bit/32 + int8/32 | KL 0.10, 90.2%, ppl 3.24 | KL 0.19, 72.3%, ppl 42.1 |
+| fp16, RMSNorm as x*x | KL 10.0, 6.4%, ppl 60674 | KL 4.4, 23.0% |
+| **fp16, RMSNorm on x/64** | **KL 0.001, 99.0%, ppl 3.19** | **KL 0.0013, 98.2%, ppl 34.88** |
+
+- Activations, not weights, are the problem: projection inputs reach
+  **+-5431** (layer 2's `down_proj`), which one static int8 scale per tensor
+  cannot cover while resolving the +-1 values everything else is made of.
+- The residual stream reaches **+-3144**, so `x*x` overflows fp16 (max 65504)
+  in RMSNorm. Normalising `x/64` (mathematically identical) fixes it completely.
+
+fp16 on the NPU is only 3-11% slower than int8 for reading a layer
+(`results/run_fp16_speed.txt`): attention and the other fp16 steps already
+dominate the layer.
+
+A graph bug found on the way, now fixed: the fp16 path applied the folded
+1/sqrt(d) scale twice. The NPU agreed exactly with Android's CPU reference
+device throughout (`results/run_fp16check*.txt`), which isolated it to my graph.
+The correctness check now uses peaked attention: with random keys over a long
+cache, attention is near-uniform and a wrong scale went unnoticed.
+
+### 7. The whole model does not fit on the NPU (`results/run_pipeline_cold.txt`, `run_swaptest.txt`, `run_cache_ptr.txt`)
+
+- Each compiled fp16 layer gets its own NPU-side copy of its 154 MB of weights,
+  mapped into the NPU's address space. Compiling **fails at layer 15**, with
+  several GB of RAM still free:
+
+  ```
+  E apusys : memMapDeviceVa: map mem(196/0) fail(Out of memory)
+  E apusys : memAlloc: map device va fail(154169344/4096/0/0x0)
+  E neuron : ERROR: APUSys failed to allocate main static buffer!
+  ```
+
+  So about **14 fp16 layers (about 2.2 GB of weights) fit at once**. The limit
+  is held by the shared NNAPI service process, so it is most likely
+  device-wide (an inference, not measured). Each resident layer also costs
+  about 400-500 MB of system RAM; Android's low-memory killer closed
+  background apps during these runs.
+- **Freeing compiled layers returns that space**: layers 13-24 loaded after
+  layers 1-12 were freed, in the same process.
+- **Loading a layer costs about 0.85 s at best**: 2.2-2.6 s cold, 0.83-0.88 s
+  on later runs. NNAPI's compilation cache never loads: every attempt logs
+  `prepareModelFromCache failed`, with weights attached by shared memory or by
+  pointer alike. With shared memory, MediaTek's serializer also logs
+  `ModelSerializer_FL8: invalid size: 0`; with pointers, the driver gives no
+  reason at all.
+
+Swapping at least 22 layers per agent step at about 0.85 s each is about 19 s
+of loading per step, as much as reading the prompt itself.
+
+## Where this leaves the design
+
+| Part | Measured choice |
+|---|---|
+| Reading the prompt | NPU via NNAPI: fp16, RMSNorm on x/64, folded 1/sqrt(d), shared memory. About 130-200 tok/s, near-lossless. **Only about 14 of 36 layers fit.** |
+| Generating | CPU 4-bit kernel: about 22 tok/s (projections), moderate quality loss |
+
+Open options for the layers that do not fit:
+
+- **Hybrid**: about 12-14 layers resident on the NPU, the rest on the GPU
+  (OpenCL, `libOpenCL.so` is open to apps); no swapping. Unmeasured: GPU speed
+  on the Mali-G720. First step: one fp16 matmul kernel at the Qwen shape.
+- **A smaller model entirely on the NPU**: Qwen2.5-1.5B needs about 2.6 GB
+  fp16, over the limit; Qwen2.5-0.5B (about 1 GB) fits, but may be too weak to
+  drive the agent (to be measured with `q_eval.py` plus agent tasks).

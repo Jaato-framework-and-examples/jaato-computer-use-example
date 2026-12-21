@@ -1,0 +1,16 @@
+cache=0, M=128: per-row cosine (lowest 6 rows by NPU vs CPU device)
+  row   4: NPU vs CPU-device 1.00000 | NPU vs my ref 0.85907 | CPU-device vs my ref 0.85917
+  row   9: NPU vs CPU-device 1.00000 | NPU vs my ref 0.89964 | CPU-device vs my ref 0.89967
+  row  15: NPU vs CPU-device 1.00000 | NPU vs my ref 0.90950 | CPU-device vs my ref 0.90956
+  row  29: NPU vs CPU-device 1.00000 | NPU vs my ref 0.90856 | CPU-device vs my ref 0.90854
+  row   8: NPU vs CPU-device 1.00000 | NPU vs my ref 0.88378 | CPU-device vs my ref 0.88383
+  row  31: NPU vs CPU-device 1.00000 | NPU vs my ref 0.91722 | CPU-device vs my ref 0.91723
+  all rows NPU vs CPU-device: min 1.00000, mean 1.00000
+cache=3072, M=128: per-row cosine (lowest 6 rows by NPU vs CPU device)
+  row  42: NPU vs CPU-device 1.00000 | NPU vs my ref 0.99940 | CPU-device vs my ref 0.99940
+  row  85: NPU vs CPU-device 1.00000 | NPU vs my ref 0.99930 | CPU-device vs my ref 0.99930
+  row  61: NPU vs CPU-device 1.00000 | NPU vs my ref 0.99944 | CPU-device vs my ref 0.99944
+  row 125: NPU vs CPU-device 1.00000 | NPU vs my ref 0.99949 | CPU-device vs my ref 0.99949
+  row  77: NPU vs CPU-device 1.00000 | NPU vs my ref 0.99947 | CPU-device vs my ref 0.99947
+  row  34: NPU vs CPU-device 1.00000 | NPU vs my ref 0.99937 | CPU-device vs my ref 0.99937
+  all rows NPU vs CPU-device: min 1.00000, mean 1.00000

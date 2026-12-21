@@ -1,0 +1,9 @@
+thermal before: Thermal Status: 0 	  25.0 °C AP 	  28.2 °C SKIN 
+pipeline: 36 fp16 layers, chunks of 128 tokens, cache 3072, with compilation cache
+  MemAvailable at start: 8072 MB
+  layer  1 compiled (build 71 ms, compile 2784 ms) | MemAvailable 7288 MB
+  layer  6 compiled (build 73 ms, compile 2716 ms) | MemAvailable 5017 MB
+  layer 12 compiled (build 74 ms, compile 2887 ms) | MemAvailable 3178 MB
+compile failed at layer 15 (NNAPI error 5)
+exit: 1
+thermal after: Thermal Status: 0 	  30.9 °C AP 	  28.3 °C SKIN 

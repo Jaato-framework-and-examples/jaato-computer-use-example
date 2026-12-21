@@ -1,0 +1,12 @@
+fp16 graph, cache=0, M=128: per-row cosine (lowest 6 rows by NPU vs CPU device)
+  row  69: NPU vs CPU-device 1.00000 | NPU vs my ref 1.00000 | CPU-device vs my ref 1.00000
+  row  24: NPU vs CPU-device 1.00000 | NPU vs my ref 1.00000 | CPU-device vs my ref 1.00000
+fp16 graph, cache=3072, M=128: per-row cosine (lowest 6 rows by NPU vs CPU device)
+  row  87: NPU vs CPU-device 0.99995 | NPU vs my ref 1.00000 | CPU-device vs my ref 0.99994
+  row   1: NPU vs CPU-device 0.99995 | NPU vs my ref 1.00000 | CPU-device vs my ref 0.99995
+int8 graph, cache=0, M=128: per-row cosine (lowest 6 rows by NPU vs CPU device)
+  row  62: NPU vs CPU-device 0.99913 | NPU vs my ref 0.99927 | CPU-device vs my ref 0.99927
+  row  38: NPU vs CPU-device 0.99919 | NPU vs my ref 0.99928 | CPU-device vs my ref 0.99936
+int8 graph, cache=3072, M=128: per-row cosine (lowest 6 rows by NPU vs CPU device)
+  row 113: NPU vs CPU-device 0.99886 | NPU vs my ref 0.99908 | CPU-device vs my ref 0.99892
+  row  20: NPU vs CPU-device 0.99886 | NPU vs my ref 0.99915 | CPU-device vs my ref 0.99895

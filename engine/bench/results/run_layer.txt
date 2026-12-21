@@ -1,0 +1,18 @@
+== Qwen2.5-3B layer, NPU only (mtk-neuron_shim)
+  M=128 tokens, cache=0: 63 ops on NPU | compile 880 ms | layer median 13.00 ms (min 12.56, max 14.06)
+      check vs float reference: worst cosine 0.99931, worst relative RMS error 0.0372 (OK)
+  M=128 tokens, cache=1024: 65 ops on NPU | compile 943 ms | layer median 20.92 ms (min 16.00, max 21.85)
+      check vs float reference: worst cosine 0.99946, worst relative RMS error 0.0329 (OK)
+  M=128 tokens, cache=3072: 65 ops on NPU | compile 928 ms | layer median 29.52 ms (min 25.19, max 31.81)
+      check vs float reference: worst cosine 0.99952, worst relative RMS error 0.0311 (OK)
+  M=1 tokens, cache=3072: 65 ops on NPU | compile 890 ms | layer median 9.98 ms (min 6.22, max 12.63)
+      check vs float reference: worst cosine 0.99957, worst relative RMS error 0.0294 (OK)
+
+== lm_head
+  lm_head 2048 -> 151936 (1 token): median 40.79 ms
+
+== Extrapolated to 36 layers (+ lm_head for generation)
+  reading, 128-token chunks with    0 cached: 467.8 ms per chunk -> 274 tokens/s
+  reading, 128-token chunks with 1024 cached: 753.1 ms per chunk -> 170 tokens/s
+  reading, 128-token chunks with 3072 cached: 1062.8 ms per chunk -> 120 tokens/s
+  generating with 3072 cached: 400.1 ms per token -> 2.5 tokens/s

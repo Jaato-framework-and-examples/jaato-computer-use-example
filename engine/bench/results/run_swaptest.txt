@@ -1,0 +1,20 @@
+=== run 1 (empty cache)
+swap test: 2 groups of 12 layers, each group freed before the next; cache /data/local/tmp/nncache
+  MemAvailable at start: 9505 MB
+  group 1 (layers 1-12) loaded and ran: compile/load per layer min 2555 / mean 2636 / max 2717 ms | MemAvailable 4093 MB
+  group 1 freed in 45 ms | MemAvailable 5103 MB
+  group 2 (layers 13-24) loaded and ran: compile/load per layer min 2471 / mean 2591 / max 2802 ms | MemAvailable 4677 MB
+  group 2 freed in 57 ms | MemAvailable 5696 MB
+=== cache dir after run 1
+72
+3.4G	/data/local/tmp/nncache
+=== run 2 (warm cache)
+swap test: 2 groups of 12 layers, each group freed before the next; cache /data/local/tmp/nncache
+  MemAvailable at start: 10596 MB
+  group 1 (layers 1-12) loaded and ran: compile/load per layer min 805 / mean 909 / max 1032 ms | MemAvailable 4700 MB
+  group 1 freed in 206 ms | MemAvailable 10455 MB
+  group 2 (layers 13-24) loaded and ran: compile/load per layer min 784 / mean 857 / max 1061 ms | MemAvailable 4655 MB
+  group 2 freed in 188 ms | MemAvailable 10360 MB
+swap test: 2 groups of 12 layers, each group freed before the next; cache (none)
+  MemAvailable at start: 10513 MB
+  group 1 (layers 1-12) loaded and ran: compile/load per layer min 2119 / mean 2192 / max 2323 ms | MemAvailable 6366 MB
