@@ -217,6 +217,29 @@ The GPU clock was at its maximum (1.3 GHz, sampled from
 not the cause. The shared-memory kernels (`gemm_sh.comp`) were measured
 before either fix (60-65 GFLOPS) and have not been retested with them.
 
+**The whole model fits in GPU memory** (`results/run_vk_capacity.txt`,
+`vk_probe 5 capacity 1500`): all 36 layers' projections plus the tied
+embedding / lm_head, 6.17 GB of fp16 weights, allocated and written in 1.6 s;
+MemAvailable fell from 8838 to 3241 MB, with no allocation failure. Vulkan
+reports one 15.4 GB device-local heap (the system RAM). Android's low-memory
+killer closed 39 cached background apps along the way (logged by lmkd as
+`Reclaim`; two were checked and had ended), as it did during the NPU runs.
+
+Through every one of those matrices, 128 tokens (all results correct):
+
+| Projection (inputs -> outputs) | Time | Rate |
+|---|---|---|
+| q, o (2048 -> 2048) | 3.9-4.5 ms | 240-275 GFLOPS |
+| k, v (2048 -> 256) | 1.1 ms | 120 GFLOPS |
+| gate, up (2048 -> 11008) | 5.0-5.2 ms | 1110-1150 GFLOPS |
+| down (11008 -> 2048) | 20 ms | 290 GFLOPS |
+| one layer, all 7 | 49 ms mean (36-58 over the 36 layers) | |
+| lm_head (2048 -> 151936, 8 parts) | 106 ms | |
+
+The kernel tuned on the gate/up shape is slow on the others, whose output
+count is small. The 2048-output shapes give the kernel 8192 threads, against
+44,032 for gate/up; whether that is the cause is not yet measured.
+
 For generation the GPU is no better than the CPU: fp16 weights at the
 bandwidth limit take about 4.9 ms per layer, where the CPU's 4-bit kernel
 reads four times fewer bytes.
@@ -235,9 +258,10 @@ Open options for the layers that do not fit:
   matches the NPU's (section 8). Unmeasured: the other projection shapes
   (2048 -> 2048, 2048 -> 256), attention, RMSNorm and RoPE on the GPU, and
   how much fp16 weight memory the GPU can hold.
-- **GPU only**: if the GPU can hold all 36 layers (about 6 GB fp16, against
-  8-10 GB of available RAM), the NPU is not needed for reading at all.
-  Unmeasured.
+- **GPU only**: the GPU holds the whole model (6.17 GB, section 8), so the NPU
+  is not needed for reading at all. Its projections take 49 ms per layer
+  today against the NPU's 16.9 ms for a whole layer, because the kernel is
+  only fast on the gate/up shape.
 - **A smaller model entirely on the NPU**: Qwen2.5-1.5B needs about 2.6 GB
   fp16, over the limit; Qwen2.5-0.5B (about 1 GB) fits, but may be too weak to
   drive the agent (to be measured with `q_eval.py` plus agent tasks).

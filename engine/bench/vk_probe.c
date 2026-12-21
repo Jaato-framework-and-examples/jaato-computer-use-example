@@ -12,6 +12,11 @@
 // part of Android and works.
 //
 // Run: adb shell /data/local/tmp/vk_probe [runs] [label filter]
+//      adb shell /data/local/tmp/vk_probe [runs] capacity <floor MB>
+// The capacity mode loads Qwen2.5-3B's weight shapes (36 layers x 7 projections,
+// then the tied embedding / lm_head in 8 parts) into GPU buffers until all are
+// held, allocation fails, or MemAvailable would drop below <floor MB>; then
+// multiplies 128 tokens by every matrix held, checking the results.
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -59,21 +64,43 @@ static uint32_t mem_type(uint32_t bits, VkMemoryPropertyFlags need) {
   exit(1);
 }
 
-static Buf make_buf(size_t size) {
+// Allocation that reports failure instead of exiting (the capacity mode runs until it fails).
+static VkResult try_make_buf(size_t size, Buf *out) {
   Buf b = {.size = size};
   VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                            VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
-  CHECK(vkCreateBuffer(dev, &bi, NULL, &b.buf));
+  VkResult r = vkCreateBuffer(dev, &bi, NULL, &b.buf);
+  if (r) return r;
   VkMemoryRequirements mr;
   vkGetBufferMemoryRequirements(dev, b.buf, &mr);
   VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size,
                              mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
                                                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
-  CHECK(vkAllocateMemory(dev, &ai, NULL, &b.mem));
-  CHECK(vkBindBufferMemory(dev, b.buf, b.mem, 0));
-  CHECK(vkMapMemory(dev, b.mem, 0, size, 0, &b.map));
+  if ((r = vkAllocateMemory(dev, &ai, NULL, &b.mem))) { vkDestroyBuffer(dev, b.buf, NULL); return r; }
+  if ((r = vkBindBufferMemory(dev, b.buf, b.mem, 0)) || (r = vkMapMemory(dev, b.mem, 0, size, 0, &b.map))) {
+    vkFreeMemory(dev, b.mem, NULL);
+    vkDestroyBuffer(dev, b.buf, NULL);
+    return r;
+  }
+  *out = b;
+  return VK_SUCCESS;
+}
+
+static Buf make_buf(size_t size) {
+  Buf b;
+  CHECK(try_make_buf(size, &b));
   return b;
+}
+
+static long mem_available_mb(void) {
+  FILE *f = fopen("/proc/meminfo", "r");
+  char line[256];
+  long kb = -1;
+  while (f && fgets(line, sizeof line, f))
+    if (sscanf(line, "MemAvailable: %ld kB", &kb) == 1) break;
+  if (f) fclose(f);
+  return kb / 1024;
 }
 
 static VkPipeline make_pipeline(VkPipelineLayout layout, const unsigned char *spv, unsigned int len) {
@@ -91,6 +118,143 @@ static VkPipeline make_pipeline(VkPipelineLayout layout, const unsigned char *sp
   CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &pi, NULL, &pl));
   vkDestroyShaderModule(dev, sm, NULL);
   return pl;
+}
+
+typedef struct { const char *name; int K, N; } Mat;
+
+static int capacity(int runs, long floor_mb, VkQueue queue, VkCommandBuffer cb, VkFence fence, VkQueryPool qp,
+                    float ts_period, VkDescriptorSetLayout dsl, VkPipelineLayout layout) {
+  // Qwen2.5-3B: per layer q, k, v, o, gate, up, down (K inputs -> N outputs); tied embedding / lm_head
+  const Mat proj[7] = {{"q", 2048, 2048},     {"k", 2048, 256},     {"v", 2048, 256},    {"o", 2048, 2048},
+                       {"gate", 2048, 11008}, {"up", 2048, 11008}, {"down", 11008, 2048}};
+  const int LAYERS = 36, HEAD_PARTS = 8, VOCAB = 151936, M = 128, TM = 8, TN = 4, KMAX = 11008;
+  const int NHEAD = VOCAB / HEAD_PARTS, total = LAYERS * 7 + HEAD_PARTS;
+
+  VkPhysicalDeviceMemoryProperties mp;
+  vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+  for (uint32_t h = 0; h < mp.memoryHeapCount; h++)
+    printf("Vulkan heap %u: %.2f GB%s\n", h, mp.memoryHeaps[h].size / 1e9,
+           (mp.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) ? " (device-local)" : "");
+
+  // random fp16 values copied into every matrix: every byte is written, so the memory is committed
+  const size_t pool_n = (size_t)KMAX * 2048;
+  h16 *src = malloc(sizeof(h16) * pool_n);
+  for (size_t i = 0; i < pool_n; i++) src[i] = (h16)(frand() / 45.0f);
+  Buf bxt = make_buf(sizeof(h16) * (size_t)M * KMAX), by = make_buf(sizeof(h16) * (size_t)M * NHEAD);
+  h16 *Xt = bxt.map, *Y = by.map;  // Xt[K][M]
+  for (size_t i = 0; i < (size_t)M * KMAX; i++) Xt[i] = (h16)frand();
+
+  Buf *bufs = calloc(total, sizeof(Buf));
+  Mat *mats = calloc(total, sizeof(Mat));
+  long start_mb = mem_available_mb();
+  printf("MemAvailable %ld MB at start; stopping before it would fall below %ld MB\n", start_mb, floor_mb);
+  int held = 0;
+  double held_bytes = 0, t_start = now_ms();
+  for (int i = 0; i < total; i++) {
+    mats[i] = i < LAYERS * 7 ? proj[i % 7] : (Mat){"lm_head part", 2048, NHEAD};
+    size_t elems = (size_t)mats[i].K * mats[i].N, bytes = sizeof(h16) * elems;
+    long avail = mem_available_mb();
+    if (avail - (long)(bytes >> 20) < floor_mb) {
+      printf("STOP before matrix %d (%s): MemAvailable %ld MB, it needs %zu MB\n", i, mats[i].name, avail, bytes >> 20);
+      break;
+    }
+    VkResult r = try_make_buf(bytes, &bufs[i]);
+    if (r) {
+      printf("STOP: allocating matrix %d (%s, %zu MB) failed with VkResult %d; MemAvailable %ld MB\n", i, mats[i].name,
+             bytes >> 20, r, avail);
+      break;
+    }
+    h16 *dst = bufs[i].map;
+    for (size_t done = 0; done < elems;) {
+      size_t from = ((size_t)i * 4099 + done) % pool_n, len = pool_n - from < elems - done ? pool_n - from : elems - done;
+      memcpy(dst + done, src + from, sizeof(h16) * len);
+      done += len;
+    }
+    held = i + 1;
+    held_bytes += bytes;
+    if (i % 7 == 6 && i < LAYERS * 7)
+      printf("  layer %2d held | %5.2f GB of weights | MemAvailable %5ld MB | %5.0f ms so far\n", i / 7 + 1,
+             held_bytes / 1e9, mem_available_mb(), now_ms() - t_start);
+  }
+  if (held > LAYERS * 7)
+    printf("  lm_head: %d of %d parts held | %5.2f GB of weights | MemAvailable %5ld MB\n", held - LAYERS * 7, HEAD_PARTS,
+           held_bytes / 1e9, mem_available_mb());
+
+  // 128 tokens through every matrix held (the m-fastest 8x4 kernel), checked on sampled outputs
+  VkPipeline pl = make_pipeline(layout, gemm_reg_8x4_mf_spv, gemm_reg_8x4_mf_spv_len);
+  VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
+  VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 1, 1, &ps};
+  VkDescriptorPool pool;
+  CHECK(vkCreateDescriptorPool(dev, &dpi, NULL, &pool));
+  VkDescriptorSetAllocateInfo dsai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, pool, 1, &dsl};
+  VkDescriptorSet ds;
+  CHECK(vkAllocateDescriptorSets(dev, &dsai, &ds));
+  double layer_ms[64] = {0}, head_ms = 0, worst = 0, first_layer[7] = {0};
+  for (int i = 0; i < held; i++) {
+    int K = mats[i].K, N = mats[i].N;
+    VkDescriptorBufferInfo dbi[3] = {{bxt.buf, 0, VK_WHOLE_SIZE}, {bufs[i].buf, 0, VK_WHOLE_SIZE}, {by.buf, 0, VK_WHOLE_SIZE}};
+    VkWriteDescriptorSet wr[3];
+    for (int j = 0; j < 3; j++)
+      wr[j] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, ds, j, 0, 1,
+                                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &dbi[j], NULL};
+    vkUpdateDescriptorSets(dev, 3, wr, 0, NULL);
+    // Xt is laid out for KMAX inputs: the kernel reads X[k * M/4 + m/4], the first K rows of it
+    int pc[3] = {M, N, K};
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL};
+    CHECK(vkBeginCommandBuffer(cb, &bi));
+    vkCmdResetQueryPool(cb, qp, 0, 2);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &ds, 0, NULL);
+    vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+    vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, qp, 0);
+    vkCmdDispatch(cb, (uint32_t)(((M / TM) * (N / TN) + 63) / 64), 1, 1);
+    vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, 1);
+    CHECK(vkEndCommandBuffer(cb));
+    double t[64];
+    for (int r = 0; r < runs + 1; r++) {
+      VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &cb, 0, NULL};
+      CHECK(vkQueueSubmit(queue, 1, &si, fence));
+      CHECK(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX));
+      CHECK(vkResetFences(dev, 1, &fence));
+      uint64_t ts[2];
+      CHECK(vkGetQueryPoolResults(dev, qp, 0, 2, sizeof ts, ts, sizeof(uint64_t),
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+      if (r >= 1) t[r - 1] = (ts[1] - ts[0]) * ts_period / 1e6;
+    }
+    qsort(t, runs, sizeof(double), cmp_d);
+    double med = t[runs / 2];
+    const h16 *W = bufs[i].map;  // Wkn[K][N]
+    for (int s = 0; s < 8; s++) {
+      int m = (s * 37 + i) % M, n = (s * 7919 + i * 31) % N;
+      double ref = 0, scale = 0;
+      for (int k = 0; k < K; k++) {
+        double p = (double)Xt[(size_t)k * M + m] * (double)W[(size_t)k * N + n];
+        ref += p;
+        scale += fabs(p);
+      }
+      double e = fabs((double)Y[(size_t)m * N + n] - ref) / (scale / sqrt((double)K) + 1e-9);
+      if (e > worst) worst = e;
+    }
+    if (i < LAYERS * 7) layer_ms[i / 7] += med; else head_ms += med;
+    if (i < 7) first_layer[i] = med;
+  }
+  printf("128 tokens, every held matrix (median of %d runs each):\n  layer 1:", runs);
+  for (int j = 0; j < 7 && j < held; j++) printf(" %s %.2f ms", proj[j].name, first_layer[j]);
+  printf("\n");
+  int full_layers = held / 7 < LAYERS ? held / 7 : LAYERS;
+  double sum = 0, lo = 1e9, hi = 0;
+  for (int l = 0; l < full_layers; l++) {
+    sum += layer_ms[l];
+    if (layer_ms[l] < lo) lo = layer_ms[l];
+    if (layer_ms[l] > hi) hi = layer_ms[l];
+  }
+  if (full_layers)
+    printf("  per layer (7 projections): mean %.2f ms, range %.2f-%.2f ms over %d layers; all layers %.1f ms\n",
+           sum / full_layers, lo, hi, full_layers, sum);
+  if (held > LAYERS * 7) printf("  lm_head (%d parts): %.2f ms\n", held - LAYERS * 7, head_ms);
+  printf("  worst sampled error %.3f %s | MemAvailable at end %ld MB\n", worst, worst < 0.05 ? "(OK)" : "(CHECK)",
+         mem_available_mb());
+  return 0;
 }
 
 int main(int argc, char **argv) {
@@ -131,6 +295,36 @@ int main(int argc, char **argv) {
          VK_VERSION_PATCH(props.apiVersion), props.limits.timestampPeriod, props.limits.maxComputeWorkGroupInvocations,
          props.limits.maxComputeSharedMemorySize);
 
+  VkDescriptorSetLayoutBinding b[3];
+  for (int i = 0; i < 3; i++)
+    b[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
+  VkDescriptorSetLayoutCreateInfo dli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 3, b};
+  VkDescriptorSetLayout dsl;
+  CHECK(vkCreateDescriptorSetLayout(dev, &dli, NULL, &dsl));
+  VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 3 * sizeof(int)};
+  VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &dsl, 1, &pcr};
+  VkPipelineLayout layout;
+  CHECK(vkCreatePipelineLayout(dev, &pli, NULL, &layout));
+  VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL,
+                                 VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, qfam};
+  VkCommandPool cpool;
+  CHECK(vkCreateCommandPool(dev, &cpi, NULL, &cpool));
+  VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, cpool,
+                                     VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+  VkCommandBuffer cb;
+  CHECK(vkAllocateCommandBuffers(dev, &cai, &cb));
+  VkQueryPoolCreateInfo qpi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 2, 0};
+  VkQueryPool qp;
+  CHECK(vkCreateQueryPool(dev, &qpi, NULL, &qp));
+  VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, 0};
+  VkFence fence;
+  CHECK(vkCreateFence(dev, &fci, NULL, &fence));
+
+  if (only && !strcmp(only, "capacity")) {
+    if (argc < 4) { printf("usage: vk_probe runs capacity <stop when MemAvailable would fall below this many MB>\n"); return 1; }
+    return capacity(runs, atol(argv[3]), queue, cb, fence, qp, props.limits.timestampPeriod, dsl, layout);
+  }
+
   const int K = 2048, N = 11008, MMAX = 128;
   Buf bx = make_buf(sizeof(h16) * MMAX * K), bw = make_buf(sizeof(h16) * (size_t)N * K),
       bwt = make_buf(sizeof(h16) * (size_t)N * K), by = make_buf(sizeof(h16) * MMAX * N),
@@ -147,16 +341,6 @@ int main(int argc, char **argv) {
   for (int n = 0; n < N; n++)
     for (int k = 0; k < K; k++) Wkn[(size_t)k * N + n] = W[(size_t)n * K + k];
 
-  VkDescriptorSetLayoutBinding b[3];
-  for (int i = 0; i < 3; i++)
-    b[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
-  VkDescriptorSetLayoutCreateInfo dli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 3, b};
-  VkDescriptorSetLayout dsl;
-  CHECK(vkCreateDescriptorSetLayout(dev, &dli, NULL, &dsl));
-  VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 3 * sizeof(int)};
-  VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &dsl, 1, &pcr};
-  VkPipelineLayout layout;
-  CHECK(vkCreatePipelineLayout(dev, &pli, NULL, &layout));
   // one descriptor set per layout: [0] X, W row-major; [1] X, Wt; [2] Xt, Wkn (outer-product kernels)
   enum { ROWMAJOR, TRANSPOSED, OUTER };
   VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 9};
@@ -177,20 +361,6 @@ int main(int argc, char **argv) {
     vkUpdateDescriptorSets(dev, 3, wr, 0, NULL);
   }
 
-  VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL,
-                                 VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, qfam};
-  VkCommandPool cpool;
-  CHECK(vkCreateCommandPool(dev, &cpi, NULL, &cpool));
-  VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, cpool,
-                                     VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
-  VkCommandBuffer cb;
-  CHECK(vkAllocateCommandBuffers(dev, &cai, &cb));
-  VkQueryPoolCreateInfo qpi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 2, 0};
-  VkQueryPool qp;
-  CHECK(vkCreateQueryPool(dev, &qpi, NULL, &qp));
-  VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, 0};
-  VkFence fence;
-  CHECK(vkCreateFence(dev, &fci, NULL, &fence));
 
   // MATMUL: 64-wide workgroups, one TM x TN block per invocation; SHARED: one BM x BN block per workgroup
   // M_FAST: 1-D dispatch, one TM x TN block per invocation, m blocks fastest

@@ -1,0 +1,51 @@
+GPU: Mali-G720-Immortalis MC12 | Vulkan 1.3.247 | timestamp period 76.92 ns | max workgroup 1024 invocations, 32768 B shared
+Vulkan heap 0: 15.37 GB (device-local)
+Vulkan heap 1: 0.10 GB (device-local)
+MemAvailable 8838 MB at start; stopping before it would fall below 1500 MB
+  layer  1 held |  0.15 GB of weights | MemAvailable  8690 MB |    19 ms so far
+  layer  2 held |  0.31 GB of weights | MemAvailable  8542 MB |    41 ms so far
+  layer  3 held |  0.46 GB of weights | MemAvailable  8393 MB |    64 ms so far
+  layer  4 held |  0.62 GB of weights | MemAvailable  8245 MB |    89 ms so far
+  layer  5 held |  0.77 GB of weights | MemAvailable  8097 MB |   115 ms so far
+  layer  6 held |  0.92 GB of weights | MemAvailable  7946 MB |   142 ms so far
+  layer  7 held |  1.08 GB of weights | MemAvailable  7798 MB |   161 ms so far
+  layer  8 held |  1.23 GB of weights | MemAvailable  7648 MB |   199 ms so far
+  layer  9 held |  1.39 GB of weights | MemAvailable  7500 MB |   234 ms so far
+  layer 10 held |  1.54 GB of weights | MemAvailable  7366 MB |   298 ms so far
+  layer 11 held |  1.70 GB of weights | MemAvailable  7217 MB |   421 ms so far
+  layer 12 held |  1.85 GB of weights | MemAvailable  7077 MB |   476 ms so far
+  layer 13 held |  2.00 GB of weights | MemAvailable  6944 MB |   511 ms so far
+  layer 14 held |  2.16 GB of weights | MemAvailable  6805 MB |   543 ms so far
+  layer 15 held |  2.31 GB of weights | MemAvailable  6657 MB |   589 ms so far
+  layer 16 held |  2.47 GB of weights | MemAvailable  6511 MB |   633 ms so far
+  layer 17 held |  2.62 GB of weights | MemAvailable  6359 MB |   694 ms so far
+  layer 18 held |  2.77 GB of weights | MemAvailable  6211 MB |   751 ms so far
+  layer 19 held |  2.93 GB of weights | MemAvailable  6070 MB |   826 ms so far
+  layer 20 held |  3.08 GB of weights | MemAvailable  5921 MB |   884 ms so far
+  layer 21 held |  3.24 GB of weights | MemAvailable  5772 MB |   938 ms so far
+  layer 22 held |  3.39 GB of weights | MemAvailable  5624 MB |   986 ms so far
+  layer 23 held |  3.55 GB of weights | MemAvailable  5478 MB |  1031 ms so far
+  layer 24 held |  3.70 GB of weights | MemAvailable  5331 MB |  1061 ms so far
+  layer 25 held |  3.85 GB of weights | MemAvailable  5183 MB |  1102 ms so far
+  layer 26 held |  4.01 GB of weights | MemAvailable  5035 MB |  1128 ms so far
+  layer 27 held |  4.16 GB of weights | MemAvailable  4889 MB |  1166 ms so far
+  layer 28 held |  4.32 GB of weights | MemAvailable  4742 MB |  1198 ms so far
+  layer 29 held |  4.47 GB of weights | MemAvailable  4595 MB |  1270 ms so far
+  layer 30 held |  4.62 GB of weights | MemAvailable  4461 MB |  1309 ms so far
+  layer 31 held |  4.78 GB of weights | MemAvailable  4316 MB |  1351 ms so far
+  layer 32 held |  4.93 GB of weights | MemAvailable  4169 MB |  1386 ms so far
+  layer 33 held |  5.09 GB of weights | MemAvailable  4020 MB |  1437 ms so far
+  layer 34 held |  5.24 GB of weights | MemAvailable  3873 MB |  1476 ms so far
+  layer 35 held |  5.39 GB of weights | MemAvailable  3761 MB |  1571 ms so far
+  layer 36 held |  5.55 GB of weights | MemAvailable  3646 MB |  1641 ms so far
+  lm_head: 8 of 8 parts held |  6.17 GB of weights | MemAvailable  3241 MB
+128 tokens, every held matrix (median of 5 runs each):
+  layer 1: q 4.48 ms k 1.07 ms v 1.13 ms o 3.88 ms gate 5.16 ms up 4.98 ms down 19.95 ms
+  per layer (7 projections): mean 49.30 ms, range 35.71-57.91 ms over 36 layers; all layers 1774.9 ms
+  lm_head (8 parts): 106.00 ms
+  worst sampled error 0.004 (OK) | MemAvailable at end 3241 MB
+# (note added after the run) The line printed here, "low-memory kills during the run: 12",
+# came from a grep that matched lmkd's "events were skipped after a kill" notices. Counted
+# properly from the same log: 0 "lmkd: Kill" lines and 39 "lmkd: Reclaim" lines, all on
+# cached background apps (oom_score_adj 965-999). Two reclaimed pids were checked afterwards
+# and had ended, so on this Samsung build "Reclaim" closes the process.
