@@ -5,7 +5,8 @@
 //   RMSNorm (fp32 sums) -> fused q/k/v projection (split-K) -> bias + rotary,
 //   new K/V appended to the cache -> attention as matrix multiplies (scores
 //   Q.K^T in fp32, causal softmax, scores.V by split-K, batched over the two KV
-//   heads with their 8 query heads each) -> o projection (split-K)
+//   heads with their 8 query heads each; softmax in two passes, row statistics
+//   then a tiled normalise-and-transpose) -> o projection (split-K)
 //   -> residual + RMSNorm -> gate and up projections -> SwiGLU -> down
 //   projection (split-K) -> residual.
 // Activations feeding a projection are written transposed (Xt[K][M]) and
@@ -14,7 +15,9 @@
 // Weights are the random test layer of qwen_ref.h (same as layer_nnapi.c), in
 // fp16. Cached keys use KMAG so attention is peaked and a wrong scale shows.
 //
-// Run: adb shell /data/local/tmp/layer_vk [runs] [cache lengths ...]   (e.g. 10 0 3072)
+// Run: adb shell /data/local/tmp/layer_vk [runs] [cache lengths ...] [softmax-diag]   (e.g. 10 0 3072)
+// softmax-diag also times the softmax pass alone and diagnostic builds of it
+// (reads only; transposed output, and its writes alone) on each configuration's scores.
 #include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -74,6 +77,12 @@ static void bias_to(h16 *dst, int off, const QW *w) {
 
 int main(int argc, char **argv) {
   int runs = argc > 1 ? atoi(argv[1]) : 10;
+  int diag = 0, ncache = 0, caches[16];
+  for (int i = 2; i < argc; i++) {
+    if (!strcmp(argv[i], "softmax-diag")) diag = 1;
+    else if (ncache < 16) caches[ncache++] = atoi(argv[i]);
+  }
+  if (!ncache) caches[ncache++] = 0;
   if (runs > 64) runs = 64;
   VkPhysicalDeviceProperties props;
   VkQueue queue;
@@ -104,7 +113,8 @@ int main(int argc, char **argv) {
              p_gemm = make_pipeline(playout, gemm_reg_8x4_mf_spv, gemm_reg_8x4_mf_spv_len),
              p_qkv = make_pipeline(playout, qkv_post_spv, qkv_post_spv_len),
              p_scores = make_pipeline(playout, gemm_reg_8x4_mf_f32_spv, gemm_reg_8x4_mf_f32_spv_len),
-             p_softmax = make_pipeline(playout, softmax_t_spv, softmax_t_spv_len),
+             p_sm_stats = make_pipeline(playout, softmax_stats_spv, softmax_stats_spv_len),
+             p_sm_tp = make_pipeline(playout, softmax_tp_spv, softmax_tp_spv_len),
              p_reduce_t = make_pipeline(playout, reduce_splitk_t_spv, reduce_splitk_t_spv_len),
              p_swiglu = make_pipeline(playout, swiglu_t_spv, swiglu_t_spv_len),
              p_add = make_pipeline(playout, add_spv, add_spv_len);
@@ -144,8 +154,8 @@ int main(int argc, char **argv) {
   VkFence fence;
   CHECK(vkCreateFence(dev, &fci, NULL, &fence));
 
-  for (int ai = 2; ai < (argc > 2 ? argc : 3); ai++) {
-    const int M = MT, C = argc > 2 ? atoi(argv[ai]) : 0, T = C + M;
+  for (int ci = 0; ci < ncache; ci++) {
+    const int M = MT, C = caches[ci], T = C + M;
     const int G = NH / NKV, RQ = G * M;  // query rows per KV head: its 8 query heads x M tokens
     if (C % 128) { printf("cache length must be a multiple of 128 (split-K over positions)\n"); return 1; }
     // activations
@@ -153,6 +163,7 @@ int main(int argc, char **argv) {
         xnT = make_buf(sizeof(h16) * D * M), P = make_buf(sizeof(float) * 8 * M * D),
         qkv = make_buf(sizeof(h16) * M * NQKV), qt = make_buf(sizeof(h16) * NKV * HD * RQ),
         sc = make_buf(sizeof(float) * NKV * RQ * T), pt = make_buf(sizeof(h16) * NKV * T * RQ),
+        st = make_buf(sizeof(float) * NKV * RQ * 2),
         kc = make_buf(sizeof(h16) * NKV * T * HD), vc = make_buf(sizeof(h16) * NKV * T * HD),
         attT = make_buf(sizeof(h16) * NH * HD * M), o = make_buf(sizeof(h16) * M * D), h = make_buf(sizeof(h16) * M * D),
         hnT = make_buf(sizeof(h16) * D * M), gt = make_buf(sizeof(h16) * M * FF), up = make_buf(sizeof(h16) * M * FF), mmT = make_buf(sizeof(h16) * FF * M),
@@ -186,7 +197,8 @@ int main(int argc, char **argv) {
         {"bias + rotary + cache", p_qkv, set_of(7, &qkv, &bqkv, &cs, &sn, &qt, &kc, &vc), M * 20, 1, 1, {M, C, T}},
         // attention, batched over the KV heads (z): scores [RQ][T] = Qt^T Kt, fp32
         {"attn scores Q.K^T", p_scores, set_of(3, &qt, &kc, &sc), G((RQ / 8) * (T / 4)), 1, NKV, {RQ, T, HD}},
-        {"attn causal softmax", p_softmax, set_of(2, &sc, &pt), RQ, 1, NKV, {M, C, T}},
+        {"attn softmax row stats", p_sm_stats, set_of(2, &sc, &st), RQ, 1, NKV, {M, C, T}},
+        {"attn softmax transpose", p_sm_tp, set_of(3, &sc, &st, &pt), T / 64, RQ / 64, NKV, {M, C, T}},
         {"attn scores.V (split-K 4)", p_split, set_of(3, &pt, &vc, &P), G((RQ / 8) * (HD / 4)), 4, NKV, {RQ, HD, T, 4}},
         // rows of P are (kv, head in group, token) = (query head, token): written transposed per head
         {"attn reduce", p_reduce_t, set_of(3, &dummy, &P, &attT), G(NKV * RQ * HD / 4), 1, 1, {NKV * RQ, HD, M, 4}},
@@ -200,7 +212,7 @@ int main(int argc, char **argv) {
         {"down reduce", p_reduce, set_of(3, &dummy, &P, &dn), G(M * D / 4), 1, 1, {M, D, FF, 8}},
         {"residual", p_add, set_of(3, &h, &dn, &y), G(M * D / 4), 1, 1, {M}},
     };
-    int np = 17;
+    int np = 18;
 
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL};
     CHECK(vkBeginCommandBuffer(cb, &bi));
@@ -272,6 +284,43 @@ int main(int argc, char **argv) {
     printf("  worst of %zu rows: cosine %.5f, relative error %.4f; new K/V rows cosine >= %.5f %s\n",
            sizeof rows / sizeof rows[0], worst_cos, worst_rel, worst_kv,
            worst_cos > 0.999 && worst_kv > 0.999 ? "(OK)" : "(CHECK)");
+
+    if (diag) {  // one-pass softmax builds, alone, on this configuration's scores
+      VkDescriptorSet diag_ds = set_of(2, &sc, &pt);
+      struct { const char *name; const unsigned char *spv; unsigned len; } v[] = {
+          {"one pass, row-major output", softmax_spv, softmax_spv_len},
+          {"one pass, transposed output", softmax_t_spv, softmax_t_spv_len},
+          {"  its reads only", softmax_reads_spv, softmax_reads_spv_len},
+          {"  its transposed writes only", softmax_t_writes_spv, softmax_t_writes_spv_len},
+      };
+      for (size_t k = 0; k < sizeof v / sizeof v[0]; k++) {
+        VkPipeline pl = make_pipeline(playout, v[k].spv, v[k].len);
+        int pc[4] = {M, C, T, 0};
+        CHECK(vkBeginCommandBuffer(cb, &bi));
+        vkCmdResetQueryPool(cb, qp, 0, 2);
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, qp, 0);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, playout, 0, 1, &diag_ds, 0, NULL);
+        vkCmdPushConstants(cb, playout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+        vkCmdDispatch(cb, RQ, 1, NKV);
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, 1);
+        CHECK(vkEndCommandBuffer(cb));
+        double td[64];
+        for (int r = 0; r < runs + 1; r++) {
+          VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &cb, 0, NULL};
+          CHECK(vkQueueSubmit(queue, 1, &si, fence));
+          CHECK(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX));
+          CHECK(vkResetFences(dev, 1, &fence));
+          uint64_t ts[2];
+          CHECK(vkGetQueryPoolResults(dev, qp, 0, 2, sizeof ts, ts, sizeof(uint64_t),
+                                      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+          if (r) td[r - 1] = (ts[1] - ts[0]) * props.limits.timestampPeriod / 1e6;
+        }
+        qsort(td, runs, sizeof(double), cmp_d);
+        printf("  diag: %-28s %7.2f ms\n", v[k].name, td[runs / 2]);
+        vkDestroyPipeline(dev, pl, NULL);
+      }
+    }
   }
   return 0;
 }

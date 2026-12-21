@@ -1,0 +1,26 @@
+#version 450
+#include "layer_common.glsl"
+// Pass 2 of the causal softmax: normalise a 64 x 64 tile of scores (rows R,
+// positions t) with each row's max and 1/sum from pass 1 (softmax.comp -DSTATS)
+// and write it transposed, Pt[z][t][R] (fp16), the layout the scores.V multiply
+// reads. The tile goes through shared memory so both the reads (along t) and
+// the writes (along R) touch neighbouring addresses. Zero beyond C+m.
+layout(local_size_x = 64, local_size_y = 4) in;
+layout(std430, binding = 0) readonly buffer BS { float S[]; };        // [z][R][T]
+layout(std430, binding = 1) readonly buffer BST { float Stats[]; };   // [z][R][2]
+layout(std430, binding = 2) writeonly buffer BP { float16_t Pt[]; };  // [z][T][R]
+shared float tile[64][65];
+void main() {
+  int tx = int(gl_LocalInvocationID.x), ty = int(gl_LocalInvocationID.y);
+  int t0 = int(gl_WorkGroupID.x) * 64, R0 = int(gl_WorkGroupID.y) * 64, z = int(gl_WorkGroupID.z);
+  int rows = (NH / NKV) * p.M;
+  for (int r = ty; r < 64; r += 4) {  // read along t
+    int R = R0 + r, t = t0 + tx;
+    float mx = Stats[(z * rows + R) * 2], inv = Stats[(z * rows + R) * 2 + 1];
+    int n = p.C + R % p.M + 1;
+    tile[r][tx] = t < n ? exp(S[(z * rows + R) * p.T + t] - mx) * inv : 0.0;
+  }
+  barrier();
+  for (int c = ty; c < 64; c += 4)  // write along R
+    Pt[(z * p.T + t0 + c) * rows + R0 + tx] = float16_t(tile[tx][c]);
+}

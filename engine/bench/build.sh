@@ -36,7 +36,12 @@ spv reduce_splitk reduce_splitk
 spv rmsnorm_t rmsnorm_t
 spv rmsnorm_t rmsnorm_t_add -DADD
 spv qkv_post qkv_post
-spv softmax_t softmax_t
+spv softmax softmax
+spv softmax softmax_stats -DSTATS
+spv softmax_tp softmax_tp
+spv softmax softmax_reads -DREADS_ONLY
+spv softmax softmax_t_writes -DT_WRITES_ONLY
+spv softmax softmax_t -DT_OUT
 spv gemm_reg gemm_reg_8x4_mf_f32 -DTM=8 -DTN=4 -DBK=32 -DM_FAST -DOUT_F32
 spv reduce_splitk reduce_splitk_t -DOUT_T
 spv swiglu_t swiglu_t

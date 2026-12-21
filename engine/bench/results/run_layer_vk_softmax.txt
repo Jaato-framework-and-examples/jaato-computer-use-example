@@ -1,0 +1,63 @@
+GPU: Mali-G720-Immortalis MC12 | Qwen2.5-3B layer, 128 tokens per step, fp16
+cache 0, 128 tokens: median of 10 runs
+  rmsnorm                     0.19 ms
+  qkv proj (split-K 4)        1.58 ms
+  qkv reduce                  0.19 ms
+  bias + rotary + cache       0.17 ms
+  attn scores Q.K^T           0.13 ms
+  attn softmax row stats      0.09 ms
+  attn softmax transpose      0.07 ms
+  attn scores.V (split-K 4)    0.22 ms
+  attn reduce                 0.15 ms
+  o proj (split-K 4)          0.88 ms
+  o reduce                    0.12 ms
+  residual + rmsnorm          0.15 ms
+  gate proj                   6.44 ms
+  up proj                     7.07 ms
+  swiglu                      0.70 ms
+  down proj (split-K 8)       6.30 ms
+  down reduce                 0.62 ms
+  residual                    0.06 ms
+  LAYER                      24.98 ms (22.5-25.7 over the runs)
+  check row   0: cosine 1.00000, relative error 0.0012
+  check row   1: cosine 1.00000, relative error 0.0014
+  check row  37: cosine 1.00000, relative error 0.0015
+  check row  64: cosine 1.00000, relative error 0.0014
+  check row  99: cosine 1.00000, relative error 0.0013
+  check row 127: cosine 1.00000, relative error 0.0013
+  worst of 6 rows: cosine 1.00000, relative error 0.0015; new K/V rows cosine >= 1.00000 (OK)
+  diag: one pass, row-major output      0.67 ms
+  diag: one pass, transposed output     0.80 ms
+  diag:   its reads only                0.68 ms
+  diag:   its transposed writes only    0.71 ms
+cache 3072, 128 tokens: median of 10 runs
+  rmsnorm                     0.19 ms
+  qkv proj (split-K 4)        1.41 ms
+  qkv reduce                  0.16 ms
+  bias + rotary + cache       0.17 ms
+  attn scores Q.K^T           3.32 ms
+  attn softmax row stats      1.39 ms
+  attn softmax transpose      1.88 ms
+  attn scores.V (split-K 4)    2.12 ms
+  attn reduce                 0.10 ms
+  o proj (split-K 4)          0.77 ms
+  o reduce                    0.09 ms
+  residual + rmsnorm          0.15 ms
+  gate proj                   5.72 ms
+  up proj                     6.50 ms
+  swiglu                      0.66 ms
+  down proj (split-K 8)       4.99 ms
+  down reduce                 0.23 ms
+  residual                    0.04 ms
+  LAYER                      30.02 ms (26.9-31.5 over the runs)
+  check row   0: cosine 1.00000, relative error 0.0028
+  check row   1: cosine 0.99999, relative error 0.0035
+  check row  37: cosine 0.99999, relative error 0.0034
+  check row  64: cosine 1.00000, relative error 0.0026
+  check row  99: cosine 0.99999, relative error 0.0032
+  check row 127: cosine 1.00000, relative error 0.0023
+  worst of 6 rows: cosine 0.99999, relative error 0.0035; new K/V rows cosine >= 1.00000 (OK)
+  diag: one pass, row-major output      2.16 ms
+  diag: one pass, transposed output    14.49 ms
+  diag:   its reads only                1.08 ms
+  diag:   its transposed writes only    8.15 ms

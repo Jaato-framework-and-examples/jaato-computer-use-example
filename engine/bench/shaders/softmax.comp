@@ -1,0 +1,72 @@
+#version 450
+#include "layer_common.glsl"
+// Causal softmax over attention scores, one workgroup per score row R of KV
+// head z: R = h*M + m (query head h of the group, token m), which sees
+// positions 0..C+m. Reads S[z][R][T] (fp32).
+// The layer uses -DSTATS: pass 1 of 2, writing only each row's max and
+// 1/sum to Stats[z][R][2]; softmax_tp.comp then normalises and transposes.
+// The default build is the one-pass softmax writing P[z][R][T] row-major (fp16),
+// zero beyond C+m. Writing transposed in one pass (Pt[z][t][R], what the
+// scores.V multiply reads fast) took 12.2 ms at 3072 cached, against 1.9 ms
+// row-major; but a split-K multiply reading row-major P (loading 4 positions
+// of each of its 8 rows per step) took 57.5 ms, against 3.0 for Pt.
+// Diagnostic builds kept to reproduce that (timing only, wrong results):
+// -DREADS_ONLY: the three passes over S, one value written per row;
+// -DT_WRITES_ONLY: the transposed writes without reading S;
+// -DT_OUT: the whole softmax with the transposed output.
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer BS { float S[]; };
+#ifdef STATS
+layout(std430, binding = 1) writeonly buffer BST { float Stats[]; };
+#else
+layout(std430, binding = 1) writeonly buffer BP { float16_t P[]; };
+#endif
+shared float red[256];
+void main() {
+  int R = int(gl_WorkGroupID.x), z = int(gl_WorkGroupID.z), t0 = int(gl_LocalInvocationID.x);
+  int rows = (NH / NKV) * p.M, n = p.C + R % p.M + 1;
+  int sb = (z * rows + R) * p.T, pb = z * p.T * rows;
+  float mx = -1e30;
+#ifndef T_WRITES_ONLY
+  for (int t = t0; t < n; t += 256) mx = max(mx, S[sb + t]);
+#endif
+  red[t0] = mx;
+  barrier();
+  for (int s = 128; s > 0; s >>= 1) {
+    if (t0 < s) red[t0] = max(red[t0], red[t0 + s]);
+    barrier();
+  }
+  mx = red[0];
+  barrier();
+  float sum = 0.0;
+#ifdef T_WRITES_ONLY
+  sum = float(n) / 256.0;
+#else
+  for (int t = t0; t < n; t += 256) sum += exp(S[sb + t] - mx);
+#endif
+  red[t0] = sum;
+  barrier();
+  for (int s = 128; s > 0; s >>= 1) {
+    if (t0 < s) red[t0] += red[t0 + s];
+    barrier();
+  }
+  float inv = 1.0 / red[0];
+#if defined(STATS)
+  if (t0 == 0) {
+    Stats[(z * rows + R) * 2] = mx;
+    Stats[(z * rows + R) * 2 + 1] = inv;
+  }
+#elif defined(READS_ONLY)
+  float acc = 0.0;
+  for (int t = t0; t < n; t += 256) acc += exp(S[sb + t] - mx) * inv;
+  red[t0] = acc;
+  barrier();
+  if (t0 == 0) P[pb + R] = float16_t(red[0] + red[255]);
+#elif defined(T_WRITES_ONLY)
+  for (int t = t0; t < p.T; t += 256) P[pb + t * rows + R] = float16_t(t < n ? inv : 0.0);
+#elif defined(T_OUT)
+  for (int t = t0; t < p.T; t += 256) P[pb + t * rows + R] = float16_t(t < n ? exp(S[sb + t] - mx) * inv : 0.0);
+#else
+  for (int t = t0; t < p.T; t += 256) P[sb + t] = float16_t(t < n ? exp(S[sb + t] - mx) * inv : 0.0);
+#endif
+}
