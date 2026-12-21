@@ -36,7 +36,9 @@ spv reduce_splitk reduce_splitk
 spv rmsnorm_t rmsnorm_t
 spv rmsnorm_t rmsnorm_t_add -DADD
 spv qkv_post qkv_post
-spv attention attention -DTMAX=4096
+spv softmax_t softmax_t
+spv gemm_reg gemm_reg_8x4_mf_f32 -DTM=8 -DTN=4 -DBK=32 -DM_FAST -DOUT_F32
+spv reduce_splitk reduce_splitk_t -DOUT_T
 spv swiglu_t swiglu_t
 spv add add
 spv gemm_reg_flat gemm_reg_flat_once -DBK=32 -DLOADS_ONCE

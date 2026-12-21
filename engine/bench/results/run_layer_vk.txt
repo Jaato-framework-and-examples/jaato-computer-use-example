@@ -1,3 +1,4 @@
+# First version: attention.comp, one workgroup per (token, query head), re-reading the whole cache; gate/up fused.
 GPU: Mali-G720-Immortalis MC12 | Qwen2.5-3B layer, 128 tokens per step, fp16
 cache 0, 128 tokens: median of 10 runs
   rmsnorm                     0.19 ms

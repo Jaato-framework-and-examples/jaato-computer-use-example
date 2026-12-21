@@ -1,13 +1,14 @@
 #version 450
 #include "layer_common.glsl"
-// MLP activation after the fused gate/up projection, written transposed for the
-// down projection: O[f][m] = silu(GU[m][f]) * GU[m][FF + f], in fp32.
+// MLP activation after the gate and up projections, written transposed for the
+// down projection: O[f][m] = silu(Gt[m][f]) * U[m][f], in fp32.
 layout(local_size_x = 64) in;
-layout(std430, binding = 0) readonly buffer BGU { float16_t GU[]; };  // [M][2*FF]
-layout(std430, binding = 1) writeonly buffer BO { float16_t O[]; };   // [FF][M]
+layout(std430, binding = 0) readonly buffer BG { float16_t Gt[]; };  // [M][FF]
+layout(std430, binding = 1) writeonly buffer BO { float16_t O[]; };  // [FF][M]
+layout(std430, binding = 2) readonly buffer BU { float16_t U[]; };   // [M][FF]
 void main() {
   int id = int(gl_GlobalInvocationID.x), f = id % FF, m = id / FF;
   if (m >= p.M) return;
-  float g = float(GU[m * 2 * FF + f]), u = float(GU[m * 2 * FF + FF + f]);
+  float g = float(Gt[m * FF + f]), u = float(U[m * FF + f]);
   O[f * p.M + m] = float16_t(g / (1.0 + exp(-g)) * u);
 }

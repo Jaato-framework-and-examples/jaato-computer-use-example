@@ -262,29 +262,45 @@ For generation the GPU is no better than the CPU: fp16 weights at the
 bandwidth limit take about 4.9 ms per layer, where the CPU's 4-bit kernel
 reads four times fewer bytes.
 
-### 9. A whole layer on the GPU: correct; attention is the problem (`results/run_layer_vk.txt`)
+### 9. A whole layer on the GPU: 23 ms empty, 40 ms with 3072 cached (`results/run_layer_vk*.txt`)
 
-`layer_vk 10 0 3072`: 13 passes (RMSNorm with fp32 sums, so no x/64 needed;
-fused q/k/v projection; bias + rotary + cache append; causal attention, one
-workgroup per token and head; o projection; residual + RMSNorm; fused
-gate/up; SwiGLU; down projection; residual). Checked against the float
-reference shared with `layer_nnapi.c` (`qwen_ref.h`): cosine 1.00000 on every
-checked row, relative error 0.12-0.21%, new K/V rows cosine 1.00000.
+`layer_vk 10 0 3072` runs one layer as 17 passes and checks it against the
+float reference shared with `layer_nnapi.c` (`qwen_ref.h`):
 
-| 128 tokens | GPU layer | of which attention | of which gate/up | NPU layer (fp16) |
-|---|---|---|---|---|
-| empty cache | **27.9 ms** | 1.7 ms | 15.4 ms | 16.9 ms |
-| 3072 cached | **115 ms** | **87.5 ms** | 15.7 ms | 25.7 ms |
+1. RMSNorm (sums in fp32, so the NPU's x/64 rescaling is not needed);
+2. fused q/k/v projection (split-K) and its reduction;
+3. bias + rotary, appending the new K/V to the cache;
+4. attention as matrix multiplies, batched over the two KV heads (each with
+   its 8 query heads, 1024 query rows): scores Q.K^T in fp32, causal softmax,
+   scores.V (split-K), reduction written in the o projection's layout;
+5. o projection (split-K) and its reduction;
+6. residual + RMSNorm;
+7. gate and up projections, SwiGLU, down projection (split-K) and its
+   reduction, residual.
 
-- **Attention over a long cache is the bottleneck.** Every one of the 2048
-  workgroups (16 heads x 128 tokens) reads its head's whole K and V cache,
-  although 8 query heads share each KV head and all 128 tokens share the
-  cache: about 3.3 GB read per layer at 3072 cached. That figure comes from
-  the kernel's structure; that these reads are what limits it is not yet
-  measured.
-- **Fusing gate and up made them slower**: 15.4 ms for the fused 2048 ->
-  22016 projection, against 5-6 ms for each one separately (section 8). Not
-  yet explained.
+| 128 tokens | GPU layer | attention | gate + up | down | NPU layer (fp16) |
+|---|---|---|---|---|---|
+| empty cache | **23.3 ms** | 0.7 ms | 13.0 ms | 5.1 ms | 16.9 ms |
+| 3072 cached | **39.5 ms** | 18.0 ms (softmax 11.7) | 12.0 ms | 5.0 ms | 25.7 ms |
+
+Checks: cosine 1.00000 (empty cache) and >= 0.99999 (3072 cached) on every
+checked row, relative error up to 0.15% and 0.35%; new K/V rows cosine
+1.00000.
+
+How it got there (each step measured):
+
+- **First attention kernel: 87.5 ms at 3072 cached** (`run_layer_vk.txt`):
+  one workgroup per token and query head, each re-reading its head's whole
+  K/V cache. **As matrix multiplies: 17.6 ms** (`run_layer_vk_mm.txt`), with
+  the K cache stored transposed for the scores multiply. Relative error rose
+  from 0.21% to 0.35%, consistent with the probabilities being stored in fp16.
+- **The causal softmax is now attention's largest part** (11.2-11.7 ms of
+  17.6-18.0). It reads fp32 scores three times and writes probabilities
+  transposed, each to a different 1024-element stride; which of these
+  dominates is not yet measured.
+- **Gate/up**: fused (2048 -> 22016) took 14.3-14.7 ms, separately 12.0-13.0
+  ms (5.6-6.8 ms each, at the top of the 4.3-6.3 ms seen in `vk_probe`).
+  Fusing was not the main cost; they are kept separate.
 - Refactor: the reference moved from `layer_nnapi.c` to `qwen_ref.h`; the
   NPU layer's fp16 check (`layer_nnapi 3 fp16check 3072`) printed identical
   results before and after.
@@ -304,9 +320,9 @@ Open options for the layers that do not fit:
   (2048 -> 2048, 2048 -> 256), attention, RMSNorm and RoPE on the GPU, and
   how much fp16 weight memory the GPU can hold.
 - **GPU only**: the GPU holds the whole model (6.17 GB, section 8), and a
-  whole layer runs correctly on it (section 9): 27.9 ms with an empty cache,
-  115 ms with 3072 cached, against the NPU's 16.9 and 25.7 ms. Attention over
-  the cache and the fused gate/up projection are the measured gaps.
+  whole layer runs correctly on it (section 9): 23.3 ms with an empty cache,
+  39.5 ms with 3072 cached, against the NPU's 16.9 and 25.7 ms. The measured
+  gaps: the causal softmax (11.7 ms at 3072 cached) and gate + up (12-13 ms).
 - **A smaller model entirely on the NPU**: Qwen2.5-1.5B needs about 2.6 GB
   fp16, over the limit; Qwen2.5-0.5B (about 1 GB) fits, but may be too weak to
   drive the agent (to be measured with `q_eval.py` plus agent tasks).

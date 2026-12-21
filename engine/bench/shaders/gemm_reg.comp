@@ -9,6 +9,9 @@
 // blocks (the dispatch walks all of N for one m block, then the next m block).
 // With -DM_FAST neighbouring invocations take neighbouring m blocks of the same
 // n block, so a W block is used by every m block while it is still in cache.
+// Batches: workgroup z multiplies the z-th X [K][M] by the z-th W [K][N] into the
+// z-th Y [M][N] (one batch per KV head in attention); z = 0 when not batched.
+// With -DOUT_F32, Y is fp32.
 layout(local_size_x = 64) in;
 void main() {
 #ifdef M_FAST
@@ -18,7 +21,8 @@ void main() {
   int n0 = int(gl_GlobalInvocationID.x) * TN, m0 = int(gl_GlobalInvocationID.y) * TM;
 #endif
   if (n0 >= p.N || m0 >= p.M) return;
-  int M4 = p.M / 4, N4 = p.N / 4;
+  int M4 = p.M / 4, N4 = p.N / 4, z = int(gl_WorkGroupID.z);
+  int xb = z * p.K * M4, wb = z * p.K * N4, yb = z * p.M * p.N;
   vec4 acc[TM][TN / 4];
   [[unroll]] for (int i = 0; i < TM; i++) [[unroll]] for (int j = 0; j < TN / 4; j++) acc[i][j] = vec4(0.0);
   for (int kb = 0; kb < p.K; kb += BK) {
@@ -26,9 +30,9 @@ void main() {
     [[unroll]] for (int i = 0; i < TM; i++) [[unroll]] for (int j = 0; j < TN / 4; j++) part[i][j] = f16vec4(0.0hf);
     for (int k = kb; k < kb + BK; k++) {
       f16vec4 w[TN / 4];
-      [[unroll]] for (int j = 0; j < TN / 4; j++) w[j] = W[k * N4 + n0 / 4 + j];
+      [[unroll]] for (int j = 0; j < TN / 4; j++) w[j] = W[wb + k * N4 + n0 / 4 + j];
       [[unroll]] for (int i4 = 0; i4 < TM / 4; i4++) {
-        f16vec4 x = X[k * M4 + m0 / 4 + i4];
+        f16vec4 x = X[xb + k * M4 + m0 / 4 + i4];
         [[unroll]] for (int c = 0; c < 4; c++)
           [[unroll]] for (int j = 0; j < TN / 4; j++) part[i4 * 4 + c][j] = fma(f16vec4(x[c]), w[j], part[i4 * 4 + c][j]);
       }
@@ -37,5 +41,5 @@ void main() {
   }
   [[unroll]] for (int i = 0; i < TM; i++)
     [[unroll]] for (int j = 0; j < TN / 4; j++)
-      [[unroll]] for (int c = 0; c < 4; c++) Y[(m0 + i) * p.N + n0 + j * 4 + c] = float16_t(acc[i][j][c]);
+      [[unroll]] for (int c = 0; c < 4; c++) Y[yb + (m0 + i) * p.N + n0 + j * 4 + c] = YOUT(acc[i][j][c]);
 }
