@@ -22,7 +22,7 @@ See [Where this leaves the design](#where-this-leaves-the-design).
 | `nnapi_probe.c` | Lists the NNAPI devices a native binary can use; times one FULLY_CONNECTED (2048 -> 11008) on each, int8 and fp16, checked against a CPU reference |
 | `layer_nnapi.c` | One whole Qwen2.5-3B layer as a single NNAPI graph, with modes for every experiment below (`ablation`, `interleave`, `overhead`, `fp16`, `fp16check`, `pipeline`, `swaptest`) |
 | `attn_nnapi.c` | Attention alone (128 queries over 3200 keys), in variants that isolate each step |
-| `layer_vk.c`, `shaders/` | One whole Qwen2.5-3B layer on the GPU (Vulkan, fp16), timed per pass and checked against the same reference as `layer_nnapi.c` |
+| `layer_vk.c`, `shaders/` | Qwen2.5-3B on the GPU (Vulkan, fp16): one layer timed per pass and checked against the same reference as `layer_nnapi.c`; or all 36 layers over a whole prompt (`model` mode) |
 | `qwen_ref.h`, `vk_util.h` | Shared by the above: test weights and float reference layer; Vulkan setup |
 | `vk_probe.c`, `shaders/` | GPU (Mali-G720) through Vulkan compute: peak fp16 arithmetic, peak read bandwidth, and fp16 matrix-multiply kernels at the same shape as `nnapi_probe.c` |
 | `gemv_q4.c` | CPU generation kernel: 4-bit weights x int8 activations with ARM `sdot`, OpenMP; plus a memory-bandwidth test |
@@ -316,6 +316,33 @@ Refactor: the reference moved from `layer_nnapi.c` to `qwen_ref.h`; the NPU
 layer's fp16 check (`layer_nnapi 3 fp16check 3072`) printed identical results
 before and after.
 
+### 10. All 36 layers on the GPU: a 3200-token prompt in 20 s, no throttling (`results/run_model_vk.txt`)
+
+`layer_vk model 25 3`: 36 layers, each with its own copy of the weights
+(5.55 GB, loaded in 5.3 s) and its own KV cache, reading a 3200-token prompt
+in 25 chunks of 128, three times back to back. The KV cache has a fixed
+capacity (its stride), so earlier positions keep their addresses as it fills;
+the single-layer check now runs with capacity > length and still passes
+(cosine 1.00000 / 0.99999, relative error 0.15% / 0.35%).
+
+| | read 1 | read 2 | read 3 |
+|---|---|---|---|
+| 3200 tokens, GPU time | 19.89 s | 19.57 s | 20.25 s |
+| tokens/s | 161 | 164 | 158 |
+
+- Per layer (median within a chunk): 19-21 ms with an empty cache, rising to
+  25-27 ms at 3072 cached; a chunk takes 0.67-0.96 s.
+- **No throttling in about 60 s of continuous load**: the GPU clock stayed at
+  1.3 GHz (`/sys/kernel/gpu/gpu_clock`); the SoC ("AP", `dumpsys
+  thermalservice`) went from 25.9 to 41.9 C, the skin from 26.1 to 32.0 C;
+  thermal status 0 throughout; read 3 was as fast as read 1.
+- MemAvailable 8957 -> 3457 MB after loading, 3228 MB at the end; lmkd logged
+  no Reclaim or Kill this time (the cached apps were probably already closed
+  by the earlier runs).
+- The final hidden state had no non-finite values after 36 layers.
+- Not included: the lm_head for the last token (one 2048 -> 151936 multiply
+  for one row), and generation.
+
 ## Where this leaves the design
 
 | Part | Measured choice |
@@ -330,11 +357,13 @@ Open options for the layers that do not fit:
   matches the NPU's (section 8). Unmeasured: the other projection shapes
   (2048 -> 2048, 2048 -> 256), attention, RMSNorm and RoPE on the GPU, and
   how much fp16 weight memory the GPU can hold.
-- **GPU only**: the GPU holds the whole model (6.17 GB, section 8), and a
-  whole layer runs correctly on it (section 9): 21-25 ms with an empty cache,
-  29.5-30 ms with 3072 cached, against the NPU's 16.9 and 25.7 ms. Gate + up
-  (12-13 ms) is now the largest measured gap. Not yet measured: all 36 layers
-  back to back, which shows the prompt-reading time and any heat throttling.
+- **GPU only**: the GPU holds the whole model (6.17 GB with the lm_head,
+  section 8), runs a layer correctly (section 9), and reads a 3200-token
+  prompt through all 36 layers in about 20 s (160 tokens/s) without
+  throttling (section 10). The NPU, by comparison, fits 14 layers and would
+  need about 19 s per step just to swap the rest. Gate + up (12-13 ms per
+  layer) is the largest remaining cost. Not measured: generation on this
+  path, and real weights (timing does not depend on values).
 - **A smaller model entirely on the NPU**: Qwen2.5-1.5B needs about 2.6 GB
   fp16, over the limit; Qwen2.5-0.5B (about 1 GB) fits, but may be too weak to
   drive the agent (to be measured with `q_eval.py` plus agent tasks).

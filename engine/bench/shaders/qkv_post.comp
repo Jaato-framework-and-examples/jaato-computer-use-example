@@ -5,15 +5,15 @@
 // cache at positions C..C+M-1. One invocation per (token, head, rotary pair
 // i, i+64); heads 0-15 are q, 16-17 k, 18-19 v. Layouts are the ones attention's
 // matrix multiplies read: q as Qt[kv][dim][h*M + m] (the 8 query heads sharing a
-// KV head side by side), k as Kt[kv][dim][position], v as V[kv][position][dim].
+// KV head side by side), k as Kt[kv][dim][TC], v as V[kv][TC][dim].
 layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer BQKV { float16_t X[]; };   // [M][QKV]
 layout(std430, binding = 1) readonly buffer BB { float16_t Bias[]; };  // [QKV]
 layout(std430, binding = 2) readonly buffer BC { float16_t Cos[]; };   // [M][HD]
 layout(std430, binding = 3) readonly buffer BS { float16_t Sin[]; };   // [M][HD]
 layout(std430, binding = 4) writeonly buffer BQ { float16_t Q[]; };    // [NKV][HD][(NH/NKV)*M]
-layout(std430, binding = 5) writeonly buffer BK { float16_t K[]; };    // [NKV][HD][T]
-layout(std430, binding = 6) writeonly buffer BV { float16_t V[]; };    // [NKV][T][HD]
+layout(std430, binding = 5) writeonly buffer BK { float16_t K[]; };    // [NKV][HD][TC]
+layout(std430, binding = 6) writeonly buffer BV { float16_t V[]; };    // [NKV][TC][HD]
 void main() {
   int id = int(gl_GlobalInvocationID.x), i = id % 64, hh = (id / 64) % 20, m = id / (64 * 20);
   if (m >= p.M) return;
@@ -31,11 +31,11 @@ void main() {
       Q[(kv * HD + i + 64) * rows + r] = float16_t(o1 * SCALE);
     } else {
       int kv = hh - NH;
-      K[(kv * HD + i) * p.T + p.C + m] = float16_t(o0);
-      K[(kv * HD + i + 64) * p.T + p.C + m] = float16_t(o1);
+      K[(kv * HD + i) * p.TC + p.C + m] = float16_t(o0);
+      K[(kv * HD + i + 64) * p.TC + p.C + m] = float16_t(o1);
     }
   } else {
-    int row = ((hh - NH - NKV) * p.T + p.C + m) * HD;
+    int row = ((hh - NH - NKV) * p.TC + p.C + m) * HD;
     V[row + i] = float16_t(a);
     V[row + i + 64] = float16_t(b);
   }

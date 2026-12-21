@@ -77,11 +77,11 @@ typedef struct {
 typedef struct { VkPipeline pl; VkDescriptorSet ds; uint32_t gx, gy; } Pass;
 
 // Records the passes (with a compute barrier between them) and returns the median device time of `runs`.
-static double time_passes(const Gpu *g, const Pass *ps, int np, const int pc[4], int runs) {
+static double time_passes(const Gpu *g, const Pass *ps, int np, const int pc[6], int runs) {
   VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL};
   CHECK(vkBeginCommandBuffer(g->cb, &bi));
   vkCmdResetQueryPool(g->cb, g->qp, 0, 2);
-  vkCmdPushConstants(g->cb, g->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(int), pc);
+  vkCmdPushConstants(g->cb, g->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 6 * sizeof(int), pc);
   vkCmdWriteTimestamp(g->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g->qp, 0);
   for (int i = 0; i < np; i++) {
     if (i) {
@@ -171,7 +171,7 @@ static int shapes(const Gpu *g, int runs) {
     double gflop = 2.0 * M * (double)N * K / 1e9;
     printf("%s (%d -> %d), %.2f GFLOP:\n", shp[c].name, K, N, gflop);
     for (int v = 0; v < 3; v++) {
-      int threads = (M / direct_k[v].TM) * (N / direct_k[v].TN), pc[4] = {M, N, K, 1};
+      int threads = (M / direct_k[v].TM) * (N / direct_k[v].TN), pc[6] = {M, N, K, 1, N, K * N};
       Pass pa = {dpl[v], direct, (uint32_t)((threads + 63) / 64), 1};
       memset(Y, 0, sizeof(h16) * M * N);
       double t = time_passes(g, &pa, 1, pc, runs);
@@ -181,7 +181,7 @@ static int shapes(const Gpu *g, int runs) {
     }
     for (int S = 2; S <= SMAX; S *= 2) {
       if ((K / S) % 32) continue;
-      int threads = (M / 8) * (N / 4), pc[4] = {M, N, K, S};
+      int threads = (M / 8) * (N / 4), pc[6] = {M, N, K, S, N, K * N};
       Pass pa[2] = {{spl, split, (uint32_t)((threads + 63) / 64), (uint32_t)S},
                     {rpl, reduce, (uint32_t)((M * N / 4 + 63) / 64), 1}};
       memset(Y, 0, sizeof(h16) * M * N);
@@ -271,7 +271,7 @@ static int capacity(int runs, long floor_mb, VkQueue queue, VkCommandBuffer cb, 
                                      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &dbi[j], NULL};
     vkUpdateDescriptorSets(dev, 3, wr, 0, NULL);
     // Xt is laid out for KMAX inputs: the kernel reads X[k * M/4 + m/4], the first K rows of it
-    int pc[3] = {M, N, K};
+    int pc[6] = {M, N, K, 1, N, K * N};
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL};
     CHECK(vkBeginCommandBuffer(cb, &bi));
     vkCmdResetQueryPool(cb, qp, 0, 2);
@@ -348,7 +348,7 @@ int main(int argc, char **argv) {
   VkDescriptorSetLayoutCreateInfo dli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 3, b};
   VkDescriptorSetLayout dsl;
   CHECK(vkCreateDescriptorSetLayout(dev, &dli, NULL, &dsl));
-  VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(int)};  // M, N, K, S (split-K only)
+  VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 6 * sizeof(int)};  // M, N, K, S, LDW, BSW (common.glsl)
   VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &dsl, 1, &pcr};
   VkPipelineLayout layout;
   CHECK(vkCreatePipelineLayout(dev, &pli, NULL, &layout));
@@ -450,7 +450,7 @@ int main(int argc, char **argv) {
     if (only && !strstr(cases[c].label, only)) continue;
     int M = cases[c].M;
     VkPipeline pl = make_pipeline(layout, cases[c].spv, cases[c].len);
-    int pc[3] = {M, N, K};
+    int pc[6] = {M, N, K, 1, N, K * N};
     uint32_t gx = 1, gy = 1;
     switch (cases[c].kind) {
       case PEAK: gx = PEAK_GROUPS; break;

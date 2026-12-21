@@ -10,4 +10,7 @@ layout(std430, binding = 2) writeonly buffer BY { float Y[]; };  // fp32 output 
 layout(std430, binding = 2) writeonly buffer BY { float16_t Y[]; };
 #define YOUT(v) float16_t(v)
 #endif
-layout(push_constant) uniform P { int M; int N; int K; } p;
+// LDW: elements between W rows (k); BSW: elements between W batches (z). Usually
+// N and K*N; attention passes the KV cache's fixed capacity instead, so earlier
+// positions keep their addresses as the cache grows. S is split-K's part count.
+layout(push_constant) uniform P { int M; int N; int K; int S; int LDW; int BSW; } p;

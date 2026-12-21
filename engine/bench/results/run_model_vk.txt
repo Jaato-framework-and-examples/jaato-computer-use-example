@@ -1,0 +1,120 @@
+GPU: Mali-G720-Immortalis MC12 | Qwen2.5-3B, 128 tokens per step, fp16
+model: 36 layers, prompt of 25 chunks x 128 tokens = 3200, read 3 times
+weights for 36 layers (5.55 GB) and KV caches loaded in 5.3 s; MemAvailable 8957 -> 3457 MB
+read 1:
+  chunk  0 (cache    0):   740.7 ms GPU,   744.0 ms wall | per layer  16.4 /  20.6 /  33.4 ms (min/median/max)
+  chunk  1 (cache  128):   684.6 ms GPU,   686.3 ms wall | per layer  16.5 /  19.1 /  21.3 ms (min/median/max)
+  chunk  2 (cache  256):   731.0 ms GPU,   732.0 ms wall | per layer  18.4 /  20.4 /  21.9 ms (min/median/max)
+  chunk  3 (cache  384):   716.5 ms GPU,   717.2 ms wall | per layer  17.0 /  20.4 /  20.9 ms (min/median/max)
+  chunk  4 (cache  512):   727.9 ms GPU,   728.8 ms wall | per layer  18.3 /  20.5 /  21.0 ms (min/median/max)
+  chunk  5 (cache  640):   734.6 ms GPU,   735.5 ms wall | per layer  19.4 /  20.5 /  21.1 ms (min/median/max)
+  chunk  6 (cache  768):   734.6 ms GPU,   735.5 ms wall | per layer  18.1 /  20.7 /  21.5 ms (min/median/max)
+  chunk  7 (cache  896):   760.6 ms GPU,   760.9 ms wall | per layer  19.4 /  21.2 /  21.9 ms (min/median/max)
+  chunk  8 (cache 1024):   744.8 ms GPU,   745.3 ms wall | per layer  18.6 /  21.0 /  22.3 ms (min/median/max)
+  chunk  9 (cache 1152):   764.5 ms GPU,   765.4 ms wall | per layer  19.0 /  21.4 /  23.0 ms (min/median/max)
+  chunk 10 (cache 1280):   771.5 ms GPU,   772.4 ms wall | per layer  19.9 /  21.5 /  22.6 ms (min/median/max)
+  chunk 11 (cache 1408):   785.6 ms GPU,   786.5 ms wall | per layer  20.1 /  21.8 /  22.8 ms (min/median/max)
+  chunk 12 (cache 1536):   780.6 ms GPU,   782.8 ms wall | per layer  19.8 /  21.9 /  22.8 ms (min/median/max)
+  chunk 13 (cache 1664):   798.3 ms GPU,   800.2 ms wall | per layer  21.5 /  22.1 /  23.0 ms (min/median/max)
+  chunk 14 (cache 1792):   783.7 ms GPU,   785.3 ms wall | per layer  19.3 /  22.2 /  23.4 ms (min/median/max)
+  chunk 15 (cache 1920):   834.0 ms GPU,   835.7 ms wall | per layer  21.6 /  23.1 /  24.4 ms (min/median/max)
+  chunk 16 (cache 2048):   834.4 ms GPU,   836.1 ms wall | per layer  22.1 /  23.2 /  24.5 ms (min/median/max)
+  chunk 17 (cache 2176):   829.4 ms GPU,   831.5 ms wall | per layer  21.1 /  23.1 /  25.1 ms (min/median/max)
+  chunk 18 (cache 2304):   857.8 ms GPU,   859.6 ms wall | per layer  22.4 /  23.8 /  25.1 ms (min/median/max)
+  chunk 19 (cache 2432):   847.3 ms GPU,   849.3 ms wall | per layer  21.6 /  23.7 /  24.4 ms (min/median/max)
+  chunk 20 (cache 2560):   849.4 ms GPU,   851.0 ms wall | per layer  21.8 /  23.7 /  25.2 ms (min/median/max)
+  chunk 21 (cache 2688):   859.2 ms GPU,   861.0 ms wall | per layer  22.5 /  23.9 /  25.0 ms (min/median/max)
+  chunk 22 (cache 2816):   889.0 ms GPU,   890.9 ms wall | per layer  22.9 /  24.8 /  26.4 ms (min/median/max)
+  chunk 23 (cache 2944):   918.3 ms GPU,   920.0 ms wall | per layer  24.4 /  25.4 /  26.7 ms (min/median/max)
+  chunk 24 (cache 3072):   914.6 ms GPU,   916.3 ms wall | per layer  23.8 /  25.4 /  27.1 ms (min/median/max)
+  read 1: 3200 tokens in 19.89 s GPU (20.06 s wall incl. recording), 161 tokens/s
+read 2:
+  chunk  0 (cache    0):   695.1 ms GPU,   697.1 ms wall | per layer  18.0 /  19.5 /  20.0 ms (min/median/max)
+  chunk  1 (cache  128):   698.5 ms GPU,   699.7 ms wall | per layer  17.2 /  19.7 /  20.4 ms (min/median/max)
+  chunk  2 (cache  256):   673.2 ms GPU,   675.0 ms wall | per layer  16.7 /  18.8 /  20.5 ms (min/median/max)
+  chunk  3 (cache  384):   717.0 ms GPU,   717.9 ms wall | per layer  17.9 /  19.9 /  21.9 ms (min/median/max)
+  chunk  4 (cache  512):   729.4 ms GPU,   730.8 ms wall | per layer  18.1 /  20.5 /  21.1 ms (min/median/max)
+  chunk  5 (cache  640):   717.6 ms GPU,   719.5 ms wall | per layer  17.7 /  20.1 /  21.2 ms (min/median/max)
+  chunk  6 (cache  768):   734.6 ms GPU,   735.5 ms wall | per layer  18.7 /  20.6 /  21.5 ms (min/median/max)
+  chunk  7 (cache  896):   763.7 ms GPU,   764.6 ms wall | per layer  19.5 /  21.3 /  21.8 ms (min/median/max)
+  chunk  8 (cache 1024):   761.5 ms GPU,   762.0 ms wall | per layer  18.1 /  21.4 /  22.7 ms (min/median/max)
+  chunk  9 (cache 1152):   725.0 ms GPU,   726.7 ms wall | per layer  18.5 /  20.0 /  22.3 ms (min/median/max)
+  chunk 10 (cache 1280):   764.6 ms GPU,   765.3 ms wall | per layer  19.6 /  21.1 /  23.2 ms (min/median/max)
+  chunk 11 (cache 1408):   775.7 ms GPU,   776.8 ms wall | per layer  19.9 /  21.6 /  22.9 ms (min/median/max)
+  chunk 12 (cache 1536):   779.6 ms GPU,   781.2 ms wall | per layer  19.7 /  21.6 /  23.6 ms (min/median/max)
+  chunk 13 (cache 1664):   748.6 ms GPU,   750.4 ms wall | per layer  19.8 /  20.7 /  23.5 ms (min/median/max)
+  chunk 14 (cache 1792):   754.8 ms GPU,   756.0 ms wall | per layer  20.0 /  21.0 /  22.1 ms (min/median/max)
+  chunk 15 (cache 1920):   793.8 ms GPU,   795.6 ms wall | per layer  20.4 /  22.0 /  24.1 ms (min/median/max)
+  chunk 16 (cache 2048):   812.8 ms GPU,   814.2 ms wall | per layer  20.7 /  22.8 /  24.7 ms (min/median/max)
+  chunk 17 (cache 2176):   831.5 ms GPU,   832.7 ms wall | per layer  21.7 /  23.2 /  23.8 ms (min/median/max)
+  chunk 18 (cache 2304):   836.7 ms GPU,   837.6 ms wall | per layer  21.1 /  23.4 /  24.6 ms (min/median/max)
+  chunk 19 (cache 2432):   846.6 ms GPU,   847.5 ms wall | per layer  22.8 /  23.5 /  24.5 ms (min/median/max)
+  chunk 20 (cache 2560):   881.2 ms GPU,   881.9 ms wall | per layer  23.4 /  24.6 /  26.0 ms (min/median/max)
+  chunk 21 (cache 2688):   857.6 ms GPU,   857.9 ms wall | per layer  22.3 /  23.9 /  25.5 ms (min/median/max)
+  chunk 22 (cache 2816):   873.3 ms GPU,   874.7 ms wall | per layer  23.2 /  24.2 /  25.1 ms (min/median/max)
+  chunk 23 (cache 2944):   897.7 ms GPU,   899.2 ms wall | per layer  22.8 /  25.0 /  26.1 ms (min/median/max)
+  chunk 24 (cache 3072):   901.7 ms GPU,   903.2 ms wall | per layer  23.5 /  25.1 /  25.7 ms (min/median/max)
+  read 2: 3200 tokens in 19.57 s GPU (19.70 s wall incl. recording), 164 tokens/s
+read 3:
+  chunk  0 (cache    0):   698.0 ms GPU,   698.9 ms wall | per layer  18.1 /  19.6 /  20.3 ms (min/median/max)
+  chunk  1 (cache  128):   674.5 ms GPU,   675.5 ms wall | per layer  16.5 /  19.1 /  19.9 ms (min/median/max)
+  chunk  2 (cache  256):   709.2 ms GPU,   711.3 ms wall | per layer  18.5 /  19.7 /  20.5 ms (min/median/max)
+  chunk  3 (cache  384):   706.0 ms GPU,   707.6 ms wall | per layer  17.3 /  19.9 /  21.3 ms (min/median/max)
+  chunk  4 (cache  512):   714.6 ms GPU,   715.8 ms wall | per layer  17.3 /  20.3 /  20.9 ms (min/median/max)
+  chunk  5 (cache  640):   730.7 ms GPU,   731.7 ms wall | per layer  18.8 /  20.4 /  21.9 ms (min/median/max)
+  chunk  6 (cache  768):   730.4 ms GPU,   731.1 ms wall | per layer  18.2 /  20.4 /  21.6 ms (min/median/max)
+  chunk  7 (cache  896):   767.4 ms GPU,   770.2 ms wall | per layer  20.5 /  21.3 /  22.3 ms (min/median/max)
+  chunk  8 (cache 1024):   778.4 ms GPU,   780.9 ms wall | per layer  20.1 /  21.7 /  22.7 ms (min/median/max)
+  chunk  9 (cache 1152):   777.1 ms GPU,   778.6 ms wall | per layer  19.3 /  21.8 /  23.0 ms (min/median/max)
+  chunk 10 (cache 1280):   769.7 ms GPU,   771.6 ms wall | per layer  19.4 /  21.6 /  23.7 ms (min/median/max)
+  chunk 11 (cache 1408):   779.9 ms GPU,   780.3 ms wall | per layer  20.3 /  21.8 /  22.6 ms (min/median/max)
+  chunk 12 (cache 1536):   807.9 ms GPU,   809.4 ms wall | per layer  19.9 /  22.6 /  23.5 ms (min/median/max)
+  chunk 13 (cache 1664):   838.2 ms GPU,   839.9 ms wall | per layer  22.7 /  23.2 /  25.3 ms (min/median/max)
+  chunk 14 (cache 1792):   840.1 ms GPU,   841.8 ms wall | per layer  21.4 /  23.4 /  25.1 ms (min/median/max)
+  chunk 15 (cache 1920):   859.7 ms GPU,   861.3 ms wall | per layer  22.6 /  23.9 /  25.1 ms (min/median/max)
+  chunk 16 (cache 2048):   846.8 ms GPU,   849.1 ms wall | per layer  21.6 /  23.7 /  25.2 ms (min/median/max)
+  chunk 17 (cache 2176):   854.0 ms GPU,   856.2 ms wall | per layer  21.8 /  23.8 /  24.9 ms (min/median/max)
+  chunk 18 (cache 2304):   876.3 ms GPU,   878.6 ms wall | per layer  22.9 /  24.3 /  26.8 ms (min/median/max)
+  chunk 19 (cache 2432):   877.3 ms GPU,   879.2 ms wall | per layer  22.3 /  24.5 /  26.2 ms (min/median/max)
+  chunk 20 (cache 2560):   907.5 ms GPU,   909.7 ms wall | per layer  23.6 /  25.3 /  27.4 ms (min/median/max)
+  chunk 21 (cache 2688):   911.4 ms GPU,   913.0 ms wall | per layer  23.2 /  25.3 /  28.0 ms (min/median/max)
+  chunk 22 (cache 2816):   924.1 ms GPU,   925.9 ms wall | per layer  22.9 /  25.9 /  27.2 ms (min/median/max)
+  chunk 23 (cache 2944):   955.7 ms GPU,   957.8 ms wall | per layer  25.1 /  26.8 /  28.5 ms (min/median/max)
+  chunk 24 (cache 3072):   912.6 ms GPU,   914.2 ms wall | per layer  23.9 /  25.4 /  27.0 ms (min/median/max)
+  read 3: 3200 tokens in 20.25 s GPU (20.44 s wall incl. recording), 158 tokens/s
+final hidden state: 0 of 262144 values not finite (random weights repeated 36 times)
+MemAvailable at end 3228 MB
+--- thermal / clock samples every ~2 s:
+t=0s gpu_clock=0 AP=25.9C SKIN=26.1C status=0
+t=2s gpu_clock=0 AP=25.9C SKIN=26.1C status=0
+t=4s gpu_clock=0 AP=25.9C SKIN=26.1C status=0
+t=6s gpu_clock=1300000 AP=25.9C SKIN=26.1C status=0
+t=8s gpu_clock=1300000 AP=29.5C SKIN=26.2C status=0
+t=10s gpu_clock=1300000 AP=29.5C SKIN=26.2C status=0
+t=12s gpu_clock=1300000 AP=29.5C SKIN=26.2C status=0
+t=14s gpu_clock=1300000 AP=29.5C SKIN=26.2C status=0
+t=16s gpu_clock=1300000 AP=36.4C SKIN=28.2C status=0
+t=18s gpu_clock=1300000 AP=36.4C SKIN=28.2C status=0
+t=20s gpu_clock=1300000 AP=36.4C SKIN=28.2C status=0
+t=22s gpu_clock=1300000 AP=36.4C SKIN=28.2C status=0
+t=24s gpu_clock=1300000 AP=36.4C SKIN=28.2C status=0
+t=26s gpu_clock=1300000 AP=38.7C SKIN=29.5C status=0
+t=28s gpu_clock=1300000 AP=38.7C SKIN=29.5C status=0
+t=30s gpu_clock=1300000 AP=38.7C SKIN=29.5C status=0
+t=32s gpu_clock=1300000 AP=38.7C SKIN=29.5C status=0
+t=34s gpu_clock=1300000 AP=38.7C SKIN=29.5C status=0
+t=36s gpu_clock=1300000 AP=41.3C SKIN=30.6C status=0
+t=38s gpu_clock=1300000 AP=41.3C SKIN=30.6C status=0
+t=40s gpu_clock=1300000 AP=41.3C SKIN=30.6C status=0
+t=42s gpu_clock=1300000 AP=41.3C SKIN=30.6C status=0
+t=44s gpu_clock=1300000 AP=41.3C SKIN=30.6C status=0
+t=46s gpu_clock=1300000 AP=41.9C SKIN=31.5C status=0
+t=48s gpu_clock=1300000 AP=41.9C SKIN=31.5C status=0
+t=50s gpu_clock=1300000 AP=41.9C SKIN=31.5C status=0
+t=52s gpu_clock=1300000 AP=41.9C SKIN=31.5C status=0
+t=54s gpu_clock=1300000 AP=41.9C SKIN=31.5C status=0
+t=56s gpu_clock=1300000 AP=41.7C SKIN=32.0C status=0
+t=58s gpu_clock=1300000 AP=41.7C SKIN=32.0C status=0
+t=60s gpu_clock=1300000 AP=41.7C SKIN=32.0C status=0
+t=62s gpu_clock=1300000 AP=41.7C SKIN=32.0C status=0
+lmkd Reclaim (= closed) during the run: 0

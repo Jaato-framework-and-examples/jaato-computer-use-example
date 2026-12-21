@@ -22,7 +22,7 @@ void main() {
 #endif
   if (n0 >= p.N || m0 >= p.M) return;
   int M4 = p.M / 4, N4 = p.N / 4, z = int(gl_WorkGroupID.z);
-  int xb = z * p.K * M4, wb = z * p.K * N4, yb = z * p.M * p.N;
+  int xb = z * p.K * M4, wb = z * p.BSW / 4, yb = z * p.M * p.N, LDW4 = p.LDW / 4;
   vec4 acc[TM][TN / 4];
   [[unroll]] for (int i = 0; i < TM; i++) [[unroll]] for (int j = 0; j < TN / 4; j++) acc[i][j] = vec4(0.0);
   for (int kb = 0; kb < p.K; kb += BK) {
@@ -30,7 +30,7 @@ void main() {
     [[unroll]] for (int i = 0; i < TM; i++) [[unroll]] for (int j = 0; j < TN / 4; j++) part[i][j] = f16vec4(0.0hf);
     for (int k = kb; k < kb + BK; k++) {
       f16vec4 w[TN / 4];
-      [[unroll]] for (int j = 0; j < TN / 4; j++) w[j] = W[wb + k * N4 + n0 / 4 + j];
+      [[unroll]] for (int j = 0; j < TN / 4; j++) w[j] = W[wb + k * LDW4 + n0 / 4 + j];
       [[unroll]] for (int i4 = 0; i4 < TM / 4; i4++) {
         f16vec4 x = X[xb + k * M4 + m0 / 4 + i4];
         [[unroll]] for (int c = 0; c < 4; c++)
