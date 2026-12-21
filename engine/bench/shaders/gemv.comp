@@ -1,0 +1,11 @@
+#version 450
+#include "common.glsl"
+// M = 1: one output per invocation, streaming its weight row (memory-bound).
+void main() {
+  int n = int(gl_GlobalInvocationID.x);
+  if (n >= p.N) return;
+  int K4 = p.K / 4;
+  float acc = 0.0;
+  for (int k = 0; k < K4; k++) acc += dot(vec4(X[k]), vec4(W[n * K4 + k]));
+  Y[n] = float16_t(acc);
+}

@@ -1,0 +1,11 @@
+#version 450
+#include "common.glsl"
+// Peak read bandwidth: the whole weight buffer, neighbouring invocations reading
+// neighbouring 8-byte words (grid-stride loop), summed so the reads are kept.
+void main() {
+  uint id = gl_GlobalInvocationID.x, total = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+  uint n4 = uint(p.N) * uint(p.K) / 4u;
+  vec4 acc = vec4(0.0);
+  for (uint i = id; i < n4; i += total) acc += vec4(W[i]);
+  Y[id] = float16_t(acc.x + acc.y + acc.z + acc.w);
+}

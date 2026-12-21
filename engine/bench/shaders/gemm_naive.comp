@@ -1,0 +1,11 @@
+#version 450
+#include "common.glsl"
+// One output per invocation, fp32 accumulation.
+void main() {
+  int n = int(gl_GlobalInvocationID.x), m = int(gl_GlobalInvocationID.y);
+  if (n >= p.N || m >= p.M) return;
+  int K4 = p.K / 4;
+  float acc = 0.0;
+  for (int k = 0; k < K4; k++) acc += dot(vec4(X[m * K4 + k]), vec4(W[n * K4 + k]));
+  Y[m * p.N + n] = float16_t(acc);
+}

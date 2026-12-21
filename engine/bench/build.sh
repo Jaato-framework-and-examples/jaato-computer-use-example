@@ -1,16 +1,31 @@
 #!/usr/bin/env bash
 # Cross-compile the on-device benchmarks for Android arm64.
-#   ANDROID_NDK=/path/to/ndk ./build.sh        (NDK r27 or later)
-# Binaries are written next to this script; push them with
-#   adb push <binary> /data/local/tmp/
+#   ANDROID_NDK=/path/to/ndk ./build.sh        (NDK r27 or later; needs xxd)
 set -euo pipefail
 : "${ANDROID_NDK:?set ANDROID_NDK to the Android NDK directory}"
 cd "$(dirname "$0")"
 BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+GLSLC="$ANDROID_NDK/shader-tools/linux-x86_64/glslc"
 CC="$BIN/aarch64-linux-android31-clang"
 NN_FLAGS=(-O2 -Wall -Wno-deprecated-declarations -Wno-misleading-indentation)
 "$CC" "${NN_FLAGS[@]}" -o nnapi_probe nnapi_probe.c -lneuralnetworks -lm
 "$CC" "${NN_FLAGS[@]}" -o attn_nnapi attn_nnapi.c -lneuralnetworks -lm
 "$CC" "${NN_FLAGS[@]}" -o layer_nnapi layer_nnapi.c -lneuralnetworks -landroid -lm
 "$CC" -O3 -march=armv8.2-a+dotprod+fp16 -fopenmp -static-openmp -Wall -o gemv_q4 gemv_q4.c -lm
-echo "built: nnapi_probe attn_nnapi layer_nnapi gemv_q4"
+
+# Vulkan compute shaders -> SPIR-V -> embedded in vk_probe via build/vk_spv.h
+mkdir -p build
+spv() { "$GLSLC" --target-env=vulkan1.1 -O "${@:3}" "shaders/$1.comp" -o "build/$2.spv"; }
+spv gemm_naive gemm_naive
+spv gemm_tile gemm_t4x4 -DTM=4 -DTN=4
+spv gemm_tile gemm_t8x4 -DTM=8 -DTN=4
+spv gemm_tile_t gemm_t4x4_t -DTM=4 -DTN=4
+spv gemm_tile_t gemm_t4x8_t -DTM=4 -DTN=8
+spv gemm_tile_t gemm_t8x4_t -DTM=8 -DTN=4
+spv gemv gemv
+spv gemv_t gemv_t
+spv peak peak
+spv stream stream
+(cd build && for f in *.spv; do xxd -i -n "${f%.spv}_spv" "$f"; done) > build/vk_spv.h
+"$CC" -O2 -Wall -Ibuild -o vk_probe vk_probe.c -lvulkan -lm
+echo "built: nnapi_probe attn_nnapi layer_nnapi gemv_q4 vk_probe"

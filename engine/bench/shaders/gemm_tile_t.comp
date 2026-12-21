@@ -1,0 +1,28 @@
+#version 450
+#include "common.glsl"
+// gemm_tile.comp on transposed weights Wt[K/4][N]: an invocation's TN outputs
+// are adjacent, and neighbouring invocations read neighbouring memory.
+void main() {
+  int n0 = int(gl_GlobalInvocationID.x) * TN, m0 = int(gl_GlobalInvocationID.y) * TM;
+  if (n0 >= p.N || m0 >= p.M) return;
+  int K4 = p.K / 4;
+  float acc[TM][TN];
+  for (int i = 0; i < TM; i++) for (int j = 0; j < TN; j++) acc[i][j] = 0.0;
+  for (int kb = 0; kb < K4; kb += 16) {
+    f16vec4 part[TM][TN];
+    for (int i = 0; i < TM; i++) for (int j = 0; j < TN; j++) part[i][j] = f16vec4(0.0hf);
+    for (int k = kb; k < kb + 16; k++) {
+      f16vec4 w[TN];
+      for (int j = 0; j < TN; j++) w[j] = W[k * p.N + n0 + j];
+      for (int i = 0; i < TM; i++) {
+        f16vec4 x = X[(m0 + i) * K4 + k];
+        for (int j = 0; j < TN; j++) part[i][j] = fma(x, w[j], part[i][j]);
+      }
+    }
+    for (int i = 0; i < TM; i++) for (int j = 0; j < TN; j++) {
+      vec4 f = vec4(part[i][j]);
+      acc[i][j] += f.x + f.y + f.z + f.w;
+    }
+  }
+  for (int i = 0; i < TM; i++) for (int j = 0; j < TN; j++) Y[(m0 + i) * p.N + n0 + j] = float16_t(acc[i][j]);
+}

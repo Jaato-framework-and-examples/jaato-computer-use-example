@@ -1,0 +1,13 @@
+GPU: Mali-G720-Immortalis MC12 | Vulkan 1.3.247 | timestamp period 76.92 ns
+fp16 matmul 2048 -> 11008 (weights 45.1 MB)
+  peak fp16 arithmetic               device   2.478 ms |   1733 GFLOPS (fp16 fma)
+  peak read bandwidth                device   1.455 ms |  31.0 GB/s
+  M=128 naive, fp32 accumulation     device 415.268 ms (wall 416.035) |     14 GFLOPS | weights read at   0.1 GB/s | error 0.001 (OK)
+  M=128 4x4 tiles, fp16 products     device 427.095 ms (wall 428.105) |     14 GFLOPS | weights read at   0.1 GB/s | error 0.002 (OK)
+  M=128 8x4 tiles, fp16 products     device 370.340 ms (wall 371.337) |     16 GFLOPS | weights read at   0.1 GB/s | error 0.002 (OK)
+  M=128 4x4 tiles, transposed W      device 134.241 ms (wall 134.717) |     43 GFLOPS | weights read at   0.3 GB/s | error 0.002 (OK)
+  M=128 4x8 tiles, transposed W      device 238.558 ms (wall 239.500) |     24 GFLOPS | weights read at   0.2 GB/s | error 0.002 (OK)
+  M=128 8x4 tiles, transposed W      device 170.183 ms (wall 170.812) |     34 GFLOPS | weights read at   0.3 GB/s | error 0.002 (OK)
+  M=1   matrix-vector (1 token)      device   6.216 ms (wall   6.835) |      7 GFLOPS | weights read at   7.3 GB/s | error 0.001 (OK)
+  M=1   matrix-vector, transposed W  device   1.424 ms (wall   3.158) |     32 GFLOPS | weights read at  31.7 GB/s | error 0.001 (OK)
+--- GPU clock:

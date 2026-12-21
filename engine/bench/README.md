@@ -22,9 +22,10 @@ See [Where this leaves the design](#where-this-leaves-the-design).
 | `nnapi_probe.c` | Lists the NNAPI devices a native binary can use; times one FULLY_CONNECTED (2048 -> 11008) on each, int8 and fp16, checked against a CPU reference |
 | `layer_nnapi.c` | One whole Qwen2.5-3B layer as a single NNAPI graph, with modes for every experiment below (`ablation`, `interleave`, `overhead`, `fp16`, `fp16check`, `pipeline`, `swaptest`) |
 | `attn_nnapi.c` | Attention alone (128 queries over 3200 keys), in variants that isolate each step |
+| `vk_probe.c`, `shaders/` | GPU (Mali-G720) through Vulkan compute: peak fp16 arithmetic, peak read bandwidth, and fp16 matrix-multiply kernels at the same shape as `nnapi_probe.c` |
 | `gemv_q4.c` | CPU generation kernel: 4-bit weights x int8 activations with ARM `sdot`, OpenMP; plus a memory-bandwidth test |
 | `q_eval.py` | Runs the **real** Qwen2.5-3B weights through a numpy model one layer at a time, simulating each quantization scheme where the engine would quantize, and compares predictions with the float model |
-| `build.sh` | Cross-compiles the four benchmarks (`ANDROID_NDK=... ./build.sh`) |
+| `build.sh` | Cross-compiles the benchmarks and the shaders (`ANDROID_NDK=... ./build.sh`; needs `xxd`) |
 | `results/` | Raw output of every run quoted below |
 
 The sources are the final versions; some early result files came from earlier
@@ -169,6 +170,43 @@ cache, attention is near-uniform and a wrong scale went unnoticed.
 Swapping at least 22 layers per agent step at about 0.85 s each is about 19 s
 of loading per step, as much as reading the prompt itself.
 
+### 8. The GPU: fast hardware, my kernels reach 2.5% of it (`results/run_vk_probe.txt`)
+
+- **OpenCL cannot be used from adb.** `/vendor/lib64/libOpenCL.so` finds no
+  platform (error -1001): its driver, the Mali library
+  `/vendor/lib64/egl/mt6989/libGLES_mali.so`, fails to load in the default
+  linker namespace (`library "android.hardware.graphics.common-V4-ndk.so" not
+  found`; the system has only V7). Whether an app can use OpenCL is
+  unmeasured. OpenCL is optional on Android anyway.
+- **Vulkan compute works**, and it is Android's official GPU API: Mali-G720
+  Immortalis MC12, Vulkan 1.3, fp16 arithmetic and storage, subgroups of 16,
+  8-bit dot products (`VK_KHR_shader_integer_dot_product`), no matrix
+  hardware exposed to shaders (no `VK_KHR_cooperative_matrix`).
+
+FP16, 2048 -> 11008, all results checked against a double-precision reference:
+
+| Kernel | Time | Rate |
+|---|---|---|
+| peak fp16 arithmetic (no memory) | - | **1733 GFLOPS** |
+| peak read bandwidth (ideal access) | - | **31.0 GB/s** |
+| 128 rows, best kernel (4x4 tiles, transposed weights) | 134 ms | 43 GFLOPS |
+| 128 rows, row-major weights (naive or tiled) | 370-430 ms | 14-16 GFLOPS |
+| 1 row, transposed weights | 1.42 ms | reads at 31.7 GB/s |
+| 1 row, row-major weights | 6.2 ms | reads at 7.3 GB/s |
+
+- The hardware is fast: its fp16 peak beats the NPU's measured fp16
+  matrix rate (1.1 TFLOPS).
+- **Weight layout decides the speed**: neighbouring threads must read
+  neighbouring memory. Transposing made the one-row case 4.4x faster, to the
+  bandwidth limit.
+- **For reading the prompt, my kernels reach 2.5% of peak**: a layer's
+  projections (19.7 GFLOP for 128 tokens) would take about 460 ms at 43
+  GFLOPS, against 11 ms at peak. A competitive kernel needs workgroup-shared
+  tiles; none is written yet.
+- **For generation, the GPU is no better than the CPU**: fp16 weights at the
+  bandwidth limit take 4.9 ms per layer, where the CPU's 4-bit kernel reads
+  four times fewer bytes.
+
 ## Where this leaves the design
 
 | Part | Measured choice |
@@ -179,8 +217,9 @@ of loading per step, as much as reading the prompt itself.
 Open options for the layers that do not fit:
 
 - **Hybrid**: about 12-14 layers resident on the NPU, the rest on the GPU
-  (OpenCL, `libOpenCL.so` is open to apps); no swapping. Unmeasured: GPU speed
-  on the Mali-G720. First step: one fp16 matmul kernel at the Qwen shape.
+  through Vulkan compute; no swapping. The GPU's peak (1.7 TFLOPS) would
+  allow it, but only with a matrix kernel far better than the 43 GFLOPS
+  measured so far (section 8).
 - **A smaller model entirely on the NPU**: Qwen2.5-1.5B needs about 2.6 GB
   fp16, over the limit; Qwen2.5-0.5B (about 1 GB) fits, but may be too weak to
   drive the agent (to be measured with `q_eval.py` plus agent tasks).

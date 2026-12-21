@@ -4,3 +4,5 @@ attn_nnapi
 layer_nnapi
 gemv_q4
 __pycache__/
+vk_probe
+build/

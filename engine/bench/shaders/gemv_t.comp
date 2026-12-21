@@ -1,0 +1,12 @@
+#version 450
+#include "common.glsl"
+// M = 1 on transposed weights Wt[K/4][N] (f16vec4 of 4 consecutive k for one n):
+// neighbouring invocations read neighbouring memory.
+void main() {
+  int n = int(gl_GlobalInvocationID.x);
+  if (n >= p.N) return;
+  int K4 = p.K / 4;
+  float acc = 0.0;
+  for (int k = 0; k < K4; k++) acc += dot(vec4(X[k]), vec4(W[k * p.N + n]));
+  Y[n] = float16_t(acc);
+}

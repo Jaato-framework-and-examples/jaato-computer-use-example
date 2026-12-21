@@ -1,0 +1,13 @@
+#version 450
+#include "common.glsl"
+// Peak fp16 arithmetic: 8 independent f16vec4 fma chains, 1024 steps, no memory traffic.
+void main() {
+  uint id = gl_GlobalInvocationID.x;
+  f16vec4 a[8];
+  for (int i = 0; i < 8; i++) a[i] = f16vec4(float16_t(id & 7u) * 0.001hf + float16_t(i) * 0.01hf);
+  f16vec4 m = f16vec4(0.999hf), c = f16vec4(0.0001hf);
+  for (int s = 0; s < 1024; s++)
+    for (int i = 0; i < 8; i++) a[i] = fma(a[i], m, c);
+  f16vec4 t = a[0] + a[1] + a[2] + a[3] + a[4] + a[5] + a[6] + a[7];
+  Y[id] = t.x + t.y + t.z + t.w;
+}
