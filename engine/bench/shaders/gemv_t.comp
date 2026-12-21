@@ -1,5 +1,6 @@
 #version 450
 #include "common.glsl"
+layout(local_size_x = 64) in;
 // M = 1 on transposed weights Wt[K/4][N] (f16vec4 of 4 consecutive k for one n):
 // neighbouring invocations read neighbouring memory.
 void main() {

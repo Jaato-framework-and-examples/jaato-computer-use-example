@@ -170,7 +170,7 @@ cache, attention is near-uniform and a wrong scale went unnoticed.
 Swapping at least 22 layers per agent step at about 0.85 s each is about 19 s
 of loading per step, as much as reading the prompt itself.
 
-### 8. The GPU: fast hardware, my kernels reach 2.5% of it (`results/run_vk_probe.txt`)
+### 8. The GPU matches the NPU's fp16 speed, through Vulkan compute (`results/run_vk_probe.txt`)
 
 - **OpenCL cannot be used from adb.** `/vendor/lib64/libOpenCL.so` finds no
   platform (error -1001): its driver, the Mali library
@@ -183,29 +183,43 @@ of loading per step, as much as reading the prompt itself.
   8-bit dot products (`VK_KHR_shader_integer_dot_product`), no matrix
   hardware exposed to shaders (no `VK_KHR_cooperative_matrix`).
 
-FP16, 2048 -> 11008, all results checked against a double-precision reference:
+FP16, 2048 -> 11008, every result checked against a double-precision reference:
 
-| Kernel | Time | Rate |
+| Kernel | 128 rows | Rate |
 |---|---|---|
-| peak fp16 arithmetic (no memory) | - | **1733 GFLOPS** |
-| peak read bandwidth (ideal access) | - | **31.0 GB/s** |
-| 128 rows, best kernel (4x4 tiles, transposed weights) | 134 ms | 43 GFLOPS |
-| 128 rows, row-major weights (naive or tiled) | 370-430 ms | 14-16 GFLOPS |
-| 1 row, transposed weights | 1.42 ms | reads at 31.7 GB/s |
-| 1 row, row-major weights | 6.2 ms | reads at 7.3 GB/s |
+| peak fp16 arithmetic (no memory) | - | 1600-2450 GFLOPS (varies run to run) |
+| peak read bandwidth (ideal access) | - | 30-55 GB/s (varies run to run) |
+| first kernels (row-major or transposed weights) | 134-420 ms | 14-43 GFLOPS |
+| outer product, tile arrays left to the compiler | 93 ms | 62 GFLOPS |
+| same, loops `[[unroll]]`ed | 26 ms | 220 GFLOPS |
+| **same, launch order m-fastest, 8x4 or 4x8 tile** | **4.3-4.7 ms** | **1240-1340 GFLOPS** |
+| NPU (NNAPI), fp16, for comparison | 5.19 ms | 1090 GFLOPS |
+| 1 row, transposed weights | 1.4-1.8 ms | reads at 25-32 GB/s |
 
-- The hardware is fast: its fp16 peak beats the NPU's measured fp16
-  matrix rate (1.1 TFLOPS).
-- **Weight layout decides the speed**: neighbouring threads must read
-  neighbouring memory. Transposing made the one-row case 4.4x faster, to the
-  bandwidth limit.
-- **For reading the prompt, my kernels reach 2.5% of peak**: a layer's
-  projections (19.7 GFLOP for 128 tokens) would take about 460 ms at 43
-  GFLOPS, against 11 ms at peak. A competitive kernel needs workgroup-shared
-  tiles; none is written yet.
-- **For generation, the GPU is no better than the CPU**: fp16 weights at the
-  bandwidth limit take 4.9 ms per layer, where the CPU's 4-bit kernel reads
-  four times fewer bytes.
+Two causes found, each by measurement:
+
+- **The shader compiler handles small tile arrays badly.** The same 4x4
+  kernel written with named variables instead of arrays ran 3.4x faster
+  (62 -> 210-220 GFLOPS); forcing the array loops to unroll (`[[unroll]]`,
+  `GL_EXT_control_flow_attributes`) gives the same speed while keeping
+  general tile sizes. With its inputs loaded once per 32 steps (timing only,
+  wrong results) the loop runs at peak (2470-2690 GFLOPS), so what remained
+  was memory.
+- **Launch order decides whether weights stay in cache.** By default
+  neighbouring threads take neighbouring outputs of one token block, so each
+  of the 32 token blocks streams all 45 MB of weights again: 32 x 45 MB in
+  27 ms is 53 GB/s, the peak read bandwidth. Making the token block the
+  fastest-varying index (`-DM_FAST`) keeps each weight block in cache while
+  all 128 tokens use it: 12.6-26 ms -> 4.3-4.7 ms.
+
+The GPU clock was at its maximum (1.3 GHz, sampled from
+`/sys/kernel/gpu/gpu_clock`) throughout the slow kernels, so the clock was
+not the cause. The shared-memory kernels (`gemm_sh.comp`) were measured
+before either fix (60-65 GFLOPS) and have not been retested with them.
+
+For generation the GPU is no better than the CPU: fp16 weights at the
+bandwidth limit take about 4.9 ms per layer, where the CPU's 4-bit kernel
+reads four times fewer bytes.
 
 ## Where this leaves the design
 
@@ -217,9 +231,13 @@ FP16, 2048 -> 11008, all results checked against a double-precision reference:
 Open options for the layers that do not fit:
 
 - **Hybrid**: about 12-14 layers resident on the NPU, the rest on the GPU
-  through Vulkan compute; no swapping. The GPU's peak (1.7 TFLOPS) would
-  allow it, but only with a matrix kernel far better than the 43 GFLOPS
-  measured so far (section 8).
+  through Vulkan compute; no swapping. The GPU's fp16 matrix multiply now
+  matches the NPU's (section 8). Unmeasured: the other projection shapes
+  (2048 -> 2048, 2048 -> 256), attention, RMSNorm and RoPE on the GPU, and
+  how much fp16 weight memory the GPU can hold.
+- **GPU only**: if the GPU can hold all 36 layers (about 6 GB fp16, against
+  8-10 GB of available RAM), the NPU is not needed for reading at all.
+  Unmeasured.
 - **A smaller model entirely on the NPU**: Qwen2.5-1.5B needs about 2.6 GB
   fp16, over the limit; Qwen2.5-0.5B (about 1 GB) fits, but may be too weak to
   drive the agent (to be measured with `q_eval.py` plus agent tasks).

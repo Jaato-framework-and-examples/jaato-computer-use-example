@@ -1,0 +1,36 @@
+#version 450
+#include "common.glsl"
+// gemm_reg.comp at 4x4 written without arrays: one f16vec4 of outputs (4
+// consecutive n) for 4 consecutive m, in named variables. With -DLOADS_ONCE the
+// X and W vectors are loaded once per BK-slice instead of every k, which gives
+// wrong results but isolates the arithmetic loop from memory (timing only).
+layout(local_size_x = 64) in;
+void main() {
+  int n4 = int(gl_GlobalInvocationID.x), m4 = int(gl_GlobalInvocationID.y);
+  if (n4 * 4 >= p.N || m4 * 4 >= p.M) return;
+  int M4 = p.M / 4, N4 = p.N / 4;
+  vec4 a0 = vec4(0.0), a1 = vec4(0.0), a2 = vec4(0.0), a3 = vec4(0.0);
+  for (int kb = 0; kb < p.K; kb += BK) {
+    f16vec4 p0 = f16vec4(0.0hf), p1 = p0, p2 = p0, p3 = p0;
+#ifdef LOADS_ONCE
+    f16vec4 w = W[kb * N4 + n4], x = X[kb * M4 + m4];
+#endif
+    for (int k = kb; k < kb + BK; k++) {
+#ifndef LOADS_ONCE
+      f16vec4 w = W[k * N4 + n4], x = X[k * M4 + m4];
+#endif
+      p0 = fma(f16vec4(x.x), w, p0);
+      p1 = fma(f16vec4(x.y), w, p1);
+      p2 = fma(f16vec4(x.z), w, p2);
+      p3 = fma(f16vec4(x.w), w, p3);
+    }
+    a0 += vec4(p0); a1 += vec4(p1); a2 += vec4(p2); a3 += vec4(p3);
+  }
+  int m = m4 * 4, n = n4 * 4;
+  for (int c = 0; c < 4; c++) {
+    Y[(m + 0) * p.N + n + c] = float16_t(a0[c]);
+    Y[(m + 1) * p.N + n + c] = float16_t(a1[c]);
+    Y[(m + 2) * p.N + n + c] = float16_t(a2[c]);
+    Y[(m + 3) * p.N + n + c] = float16_t(a3[c]);
+  }
+}

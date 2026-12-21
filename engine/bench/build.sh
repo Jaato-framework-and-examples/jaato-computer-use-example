@@ -22,6 +22,22 @@ spv gemm_tile gemm_t8x4 -DTM=8 -DTN=4
 spv gemm_tile_t gemm_t4x4_t -DTM=4 -DTN=4
 spv gemm_tile_t gemm_t4x8_t -DTM=4 -DTN=8
 spv gemm_tile_t gemm_t8x4_t -DTM=8 -DTN=4
+spv gemm_reg gemm_reg_4x4 -DTM=4 -DTN=4 -DBK=32
+spv gemm_reg gemm_reg_4x8 -DTM=4 -DTN=8 -DBK=32
+spv gemm_reg gemm_reg_8x4 -DTM=8 -DTN=4 -DBK=32
+spv gemm_reg gemm_reg_8x8 -DTM=8 -DTN=8 -DBK=32
+spv gemm_reg gemm_reg_4x4_mf -DTM=4 -DTN=4 -DBK=32 -DM_FAST
+spv gemm_reg gemm_reg_4x8_mf -DTM=4 -DTN=8 -DBK=32 -DM_FAST
+spv gemm_reg gemm_reg_8x4_mf -DTM=8 -DTN=4 -DBK=32 -DM_FAST
+spv gemm_reg gemm_reg_8x8_mf -DTM=8 -DTN=8 -DBK=32 -DM_FAST
+spv gemm_reg_flat gemm_reg_flat -DBK=32
+spv gemm_reg_flat gemm_reg_flat_once -DBK=32 -DLOADS_ONCE
+spv gemm_sh gemm_sh_32x64_4x4 -DBM=32 -DBN=64 -DTM=4 -DTN=4 -DBK=32
+spv gemm_sh gemm_sh_64x64_4x4 -DBM=64 -DBN=64 -DTM=4 -DTN=4 -DBK=32
+spv gemm_sh gemm_sh_64x64_8x4 -DBM=64 -DBN=64 -DTM=8 -DTN=4 -DBK=32
+spv gemm_sh gemm_sh_64x64_4x8 -DBM=64 -DBN=64 -DTM=4 -DTN=8 -DBK=32
+spv gemm_sh gemm_sh_64x128_4x8 -DBM=64 -DBN=128 -DTM=4 -DTN=8 -DBK=32
+spv gemm_sh gemm_sh_128x64_8x4 -DBM=128 -DBN=64 -DTM=8 -DTN=4 -DBK=32
 spv gemv gemv
 spv gemv_t gemv_t
 spv peak peak

@@ -1,0 +1,41 @@
+#version 450
+#include "common.glsl"
+// Shared-memory tiled GEMM. A workgroup computes a BM x BN block of Y; each
+// invocation a TM x TN sub-block (TM, TN multiples of 4). Per BK-slice of K the
+// workgroup copies X and W slices into shared memory, then every invocation
+// takes outer products from there: Y[m][n..n+3] += X[k][m] * W[k][n..n+3].
+// Layouts (chosen by whoever writes them): X as Xt[K][M], W as Wkn[K][N], both
+// f16vec4 along the second index. Products are summed in fp16 within a slice,
+// then into fp32 (BK <= 64).
+layout(local_size_x = BN / TN, local_size_y = BM / TM) in;
+shared f16vec4 Xs[BK][BM / 4];
+shared f16vec4 Ws[BK][BN / 4];
+void main() {
+  int tx = int(gl_LocalInvocationID.x), ty = int(gl_LocalInvocationID.y);
+  int tid = ty * (BN / TN) + tx, nthreads = (BN / TN) * (BM / TM);
+  int n0 = int(gl_WorkGroupID.x) * BN, m0 = int(gl_WorkGroupID.y) * BM;
+  int M4 = p.M / 4, N4 = p.N / 4;
+  vec4 acc[TM][TN / 4];
+  for (int i = 0; i < TM; i++) for (int j = 0; j < TN / 4; j++) acc[i][j] = vec4(0.0);
+  for (int kb = 0; kb < p.K; kb += BK) {
+    for (int i = tid; i < BK * (BM / 4); i += nthreads) Xs[i / (BM / 4)][i % (BM / 4)] = X[(kb + i / (BM / 4)) * M4 + m0 / 4 + i % (BM / 4)];
+    for (int i = tid; i < BK * (BN / 4); i += nthreads) Ws[i / (BN / 4)][i % (BN / 4)] = W[(kb + i / (BN / 4)) * N4 + n0 / 4 + i % (BN / 4)];
+    barrier();
+    f16vec4 part[TM][TN / 4];
+    for (int i = 0; i < TM; i++) for (int j = 0; j < TN / 4; j++) part[i][j] = f16vec4(0.0hf);
+    for (int k = 0; k < BK; k++) {
+      f16vec4 w[TN / 4];
+      for (int j = 0; j < TN / 4; j++) w[j] = Ws[k][tx * (TN / 4) + j];
+      for (int i4 = 0; i4 < TM / 4; i4++) {
+        f16vec4 x = Xs[k][ty * (TM / 4) + i4];
+        for (int c = 0; c < 4; c++)
+          for (int j = 0; j < TN / 4; j++) part[i4 * 4 + c][j] = fma(f16vec4(x[c]), w[j], part[i4 * 4 + c][j]);
+      }
+    }
+    for (int i = 0; i < TM; i++) for (int j = 0; j < TN / 4; j++) acc[i][j] += vec4(part[i][j]);
+    barrier();
+  }
+  for (int i = 0; i < TM; i++)
+    for (int j = 0; j < TN / 4; j++)
+      for (int c = 0; c < 4; c++) Y[(m0 + ty * TM + i) * p.N + n0 + tx * TN + j * 4 + c] = float16_t(acc[i][j][c]);
+}

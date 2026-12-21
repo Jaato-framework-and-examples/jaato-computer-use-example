@@ -1,5 +1,6 @@
 #version 450
 #include "common.glsl"
+layout(local_size_x = 64) in;
 // TM x TN outputs per invocation (set with -DTM= -DTN=). Products are taken in
 // fp16 (f16vec4 fma, Mali's fast path) and folded into fp32 every 64 inputs.
 void main() {

@@ -1,5 +1,6 @@
 #version 450
 #include "common.glsl"
+layout(local_size_x = 64) in;
 // Peak read bandwidth: the whole weight buffer, neighbouring invocations reading
 // neighbouring 8-byte words (grid-stride loop), summed so the reads are kept.
 void main() {

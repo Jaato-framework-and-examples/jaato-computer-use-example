@@ -11,7 +11,7 @@
 // dependencies are outside the default linker namespace); Vulkan's loader is
 // part of Android and works.
 //
-// Run: adb shell /data/local/tmp/vk_probe [runs]
+// Run: adb shell /data/local/tmp/vk_probe [runs] [label filter]
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -96,6 +96,7 @@ static VkPipeline make_pipeline(VkPipelineLayout layout, const unsigned char *sp
 int main(int argc, char **argv) {
   int runs = argc > 1 ? atoi(argv[1]) : 10;
   if (runs > 64) runs = 64;
+  const char *only = argc > 2 ? argv[2] : NULL;  // run only cases whose label contains this
   VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "vk_probe", 1, NULL, 0, VK_API_VERSION_1_1};
   VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, 0, NULL, 0, NULL};
   VkInstance inst;
@@ -125,18 +126,26 @@ int main(int argc, char **argv) {
   CHECK(vkCreateDevice(phys, &dci, NULL, &dev));
   VkQueue queue;
   vkGetDeviceQueue(dev, qfam, 0, &queue);
-  printf("GPU: %s | Vulkan %u.%u.%u | timestamp period %.2f ns\n", props.deviceName, VK_VERSION_MAJOR(props.apiVersion),
-         VK_VERSION_MINOR(props.apiVersion), VK_VERSION_PATCH(props.apiVersion), props.limits.timestampPeriod);
+  printf("GPU: %s | Vulkan %u.%u.%u | timestamp period %.2f ns | max workgroup %u invocations, %u B shared\n",
+         props.deviceName, VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
+         VK_VERSION_PATCH(props.apiVersion), props.limits.timestampPeriod, props.limits.maxComputeWorkGroupInvocations,
+         props.limits.maxComputeSharedMemorySize);
 
   const int K = 2048, N = 11008, MMAX = 128;
   Buf bx = make_buf(sizeof(h16) * MMAX * K), bw = make_buf(sizeof(h16) * (size_t)N * K),
-      bwt = make_buf(sizeof(h16) * (size_t)N * K), by = make_buf(sizeof(h16) * MMAX * N);
-  h16 *X = bx.map, *W = bw.map, *Wt = bwt.map, *Y = by.map;
+      bwt = make_buf(sizeof(h16) * (size_t)N * K), by = make_buf(sizeof(h16) * MMAX * N),
+      bxt = make_buf(sizeof(h16) * MMAX * K), bwkn = make_buf(sizeof(h16) * (size_t)N * K);
+  h16 *X = bx.map, *W = bw.map, *Wt = bwt.map, *Y = by.map, *Xt = bxt.map, *Wkn = bwkn.map;
   for (int i = 0; i < MMAX * K; i++) X[i] = (h16)frand();
   for (size_t i = 0; i < (size_t)N * K; i++) W[i] = (h16)(frand() / 45.0f);
   // transposed layout Wt[K/4][N][4]: the 4 consecutive k of row n sit together
   for (int n = 0; n < N; n++)
     for (int k = 0; k < K; k++) Wt[((size_t)(k / 4) * N + n) * 4 + k % 4] = W[(size_t)n * K + k];
+  // outer-product layouts for gemm_sh / gemm_reg: Xt[K][M], Wkn[K][N]
+  for (int m = 0; m < MMAX; m++)
+    for (int k = 0; k < K; k++) Xt[(size_t)k * MMAX + m] = X[(size_t)m * K + k];
+  for (int n = 0; n < N; n++)
+    for (int k = 0; k < K; k++) Wkn[(size_t)k * N + n] = W[(size_t)n * K + k];
 
   VkDescriptorSetLayoutBinding b[3];
   for (int i = 0; i < 3; i++)
@@ -148,17 +157,19 @@ int main(int argc, char **argv) {
   VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &dsl, 1, &pcr};
   VkPipelineLayout layout;
   CHECK(vkCreatePipelineLayout(dev, &pli, NULL, &layout));
-  // two descriptor sets: [0] binds the row-major weights, [1] the transposed copy
-  VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6};
-  VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 2, 1, &ps};
+  // one descriptor set per layout: [0] X, W row-major; [1] X, Wt; [2] Xt, Wkn (outer-product kernels)
+  enum { ROWMAJOR, TRANSPOSED, OUTER };
+  VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 9};
+  VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 3, 1, &ps};
   VkDescriptorPool pool;
   CHECK(vkCreateDescriptorPool(dev, &dpi, NULL, &pool));
-  VkDescriptorSetLayout dsls[2] = {dsl, dsl};
-  VkDescriptorSetAllocateInfo dsai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, pool, 2, dsls};
-  VkDescriptorSet dss[2];
+  VkDescriptorSetLayout dsls[3] = {dsl, dsl, dsl};
+  VkDescriptorSetAllocateInfo dsai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, pool, 3, dsls};
+  VkDescriptorSet dss[3];
   CHECK(vkAllocateDescriptorSets(dev, &dsai, dss));
-  for (int t = 0; t < 2; t++) {
-    VkDescriptorBufferInfo dbi[3] = {{bx.buf, 0, VK_WHOLE_SIZE}, {t ? bwt.buf : bw.buf, 0, VK_WHOLE_SIZE}, {by.buf, 0, VK_WHOLE_SIZE}};
+  Buf *xs[3] = {&bx, &bx, &bxt}, *ws[3] = {&bw, &bwt, &bwkn};
+  for (int t = 0; t < 3; t++) {
+    VkDescriptorBufferInfo dbi[3] = {{xs[t]->buf, 0, VK_WHOLE_SIZE}, {ws[t]->buf, 0, VK_WHOLE_SIZE}, {by.buf, 0, VK_WHOLE_SIZE}};
     VkWriteDescriptorSet wr[3];
     for (int i = 0; i < 3; i++)
       wr[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, dss[t], i, 0, 1,
@@ -181,33 +192,59 @@ int main(int argc, char **argv) {
   VkFence fence;
   CHECK(vkCreateFence(dev, &fci, NULL, &fence));
 
-  enum { MATMUL, PEAK, STREAM };
-  struct { const unsigned char *spv; unsigned int len; int kind, transposed, M, TM, TN; const char *label; } cases[] = {
-      {peak_spv, peak_spv_len, PEAK, 0, 0, 0, 0, "peak fp16 arithmetic"},
-      {stream_spv, stream_spv_len, STREAM, 0, 0, 0, 0, "peak read bandwidth"},
-      {gemm_naive_spv, gemm_naive_spv_len, MATMUL, 0, 128, 1, 1, "naive, fp32 accumulation"},
-      {gemm_t4x4_spv, gemm_t4x4_spv_len, MATMUL, 0, 128, 4, 4, "4x4 tiles, fp16 products"},
-      {gemm_t8x4_spv, gemm_t8x4_spv_len, MATMUL, 0, 128, 8, 4, "8x4 tiles, fp16 products"},
-      {gemm_t4x4_t_spv, gemm_t4x4_t_spv_len, MATMUL, 1, 128, 4, 4, "4x4 tiles, transposed W"},
-      {gemm_t4x8_t_spv, gemm_t4x8_t_spv_len, MATMUL, 1, 128, 4, 8, "4x8 tiles, transposed W"},
-      {gemm_t8x4_t_spv, gemm_t8x4_t_spv_len, MATMUL, 1, 128, 8, 4, "8x4 tiles, transposed W"},
-      {gemv_spv, gemv_spv_len, MATMUL, 0, 1, 1, 1, "matrix-vector (1 token)"},
-      {gemv_t_spv, gemv_t_spv_len, MATMUL, 1, 1, 1, 1, "matrix-vector, transposed W"},
+  // MATMUL: 64-wide workgroups, one TM x TN block per invocation; SHARED: one BM x BN block per workgroup
+  // M_FAST: 1-D dispatch, one TM x TN block per invocation, m blocks fastest
+  enum { MATMUL, SHARED, M_FAST, PEAK, STREAM };
+  struct { const unsigned char *spv; unsigned int len; int kind, layout, M, TM, TN, BM, BN; const char *label; } cases[] = {
+      {peak_spv, peak_spv_len, PEAK, ROWMAJOR, 0, 0, 0, 0, 0, "peak fp16 arithmetic"},
+      {stream_spv, stream_spv_len, STREAM, ROWMAJOR, 0, 0, 0, 0, 0, "peak read bandwidth"},
+      {gemm_naive_spv, gemm_naive_spv_len, MATMUL, ROWMAJOR, 128, 1, 1, 0, 0, "naive, fp32 accumulation"},
+      {gemm_t4x4_spv, gemm_t4x4_spv_len, MATMUL, ROWMAJOR, 128, 4, 4, 0, 0, "4x4 tiles, fp16 products"},
+      {gemm_t8x4_spv, gemm_t8x4_spv_len, MATMUL, ROWMAJOR, 128, 8, 4, 0, 0, "8x4 tiles, fp16 products"},
+      {gemm_t4x4_t_spv, gemm_t4x4_t_spv_len, MATMUL, TRANSPOSED, 128, 4, 4, 0, 0, "4x4 tiles, transposed W"},
+      {gemm_t4x8_t_spv, gemm_t4x8_t_spv_len, MATMUL, TRANSPOSED, 128, 4, 8, 0, 0, "4x8 tiles, transposed W"},
+      {gemm_t8x4_t_spv, gemm_t8x4_t_spv_len, MATMUL, TRANSPOSED, 128, 8, 4, 0, 0, "8x4 tiles, transposed W"},
+      {gemm_reg_4x4_spv, gemm_reg_4x4_spv_len, MATMUL, OUTER, 128, 4, 4, 0, 0, "outer 4x4, unrolled"},
+      {gemm_reg_4x8_spv, gemm_reg_4x8_spv_len, MATMUL, OUTER, 128, 4, 8, 0, 0, "outer 4x8, unrolled"},
+      {gemm_reg_8x4_spv, gemm_reg_8x4_spv_len, MATMUL, OUTER, 128, 8, 4, 0, 0, "outer 8x4, unrolled"},
+      {gemm_reg_4x4_mf_spv, gemm_reg_4x4_mf_spv_len, M_FAST, OUTER, 128, 4, 4, 0, 0, "outer 4x4, unrolled, m fastest"},
+      {gemm_reg_4x8_mf_spv, gemm_reg_4x8_mf_spv_len, M_FAST, OUTER, 128, 4, 8, 0, 0, "outer 4x8, unrolled, m fastest"},
+      {gemm_reg_8x4_mf_spv, gemm_reg_8x4_mf_spv_len, M_FAST, OUTER, 128, 8, 4, 0, 0, "outer 8x4, unrolled, m fastest"},
+      {gemm_reg_8x8_mf_spv, gemm_reg_8x8_mf_spv_len, M_FAST, OUTER, 128, 8, 8, 0, 0, "outer 8x8, unrolled, m fastest"},
+      {gemm_reg_flat_spv, gemm_reg_flat_spv_len, MATMUL, OUTER, 128, 4, 4, 0, 0, "outer product 4x4, no arrays"},
+      {gemm_reg_flat_once_spv, gemm_reg_flat_once_spv_len, MATMUL, OUTER, 128, 4, 4, 0, 0, "no arrays, loads once (timing only)"},
+      {gemm_reg_8x8_spv, gemm_reg_8x8_spv_len, MATMUL, OUTER, 128, 8, 8, 0, 0, "outer 8x8, unrolled"},
+      {gemm_sh_32x64_4x4_spv, gemm_sh_32x64_4x4_spv_len, SHARED, OUTER, 128, 4, 4, 32, 64, "shared 32x64, 4x4 each"},
+      {gemm_sh_64x64_4x4_spv, gemm_sh_64x64_4x4_spv_len, SHARED, OUTER, 128, 4, 4, 64, 64, "shared 64x64, 4x4 each"},
+      {gemm_sh_64x64_8x4_spv, gemm_sh_64x64_8x4_spv_len, SHARED, OUTER, 128, 8, 4, 64, 64, "shared 64x64, 8x4 each"},
+      {gemm_sh_64x64_4x8_spv, gemm_sh_64x64_4x8_spv_len, SHARED, OUTER, 128, 4, 8, 64, 64, "shared 64x64, 4x8 each"},
+      {gemm_sh_64x128_4x8_spv, gemm_sh_64x128_4x8_spv_len, SHARED, OUTER, 128, 4, 8, 64, 128, "shared 64x128, 4x8 each"},
+      {gemm_sh_128x64_8x4_spv, gemm_sh_128x64_8x4_spv_len, SHARED, OUTER, 128, 8, 4, 128, 64, "shared 128x64, 8x4 each"},
+      {gemv_spv, gemv_spv_len, MATMUL, ROWMAJOR, 1, 1, 1, 0, 0, "matrix-vector (1 token)"},
+      {gemv_t_spv, gemv_t_spv_len, MATMUL, TRANSPOSED, 1, 1, 1, 0, 0, "matrix-vector, transposed W"},
   };
   const uint32_t PEAK_GROUPS = 1024, STREAM_GROUPS = 1024;  // 65536 invocations each
   printf("fp16 matmul %d -> %d (weights %.1f MB)\n", K, N, sizeof(h16) * (double)N * K / 1e6);
   for (size_t c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+    if (only && !strstr(cases[c].label, only)) continue;
     int M = cases[c].M;
     VkPipeline pl = make_pipeline(layout, cases[c].spv, cases[c].len);
     int pc[3] = {M, N, K};
-    uint32_t gx = cases[c].kind == PEAK ? PEAK_GROUPS : cases[c].kind == STREAM ? STREAM_GROUPS
-                                                     : (uint32_t)((N / cases[c].TN + 63) / 64);
-    uint32_t gy = cases[c].kind == MATMUL ? (uint32_t)((M + cases[c].TM - 1) / cases[c].TM) : 1;
+    uint32_t gx = 1, gy = 1;
+    switch (cases[c].kind) {
+      case PEAK: gx = PEAK_GROUPS; break;
+      case STREAM: gx = STREAM_GROUPS; break;
+      case MATMUL: gx = (uint32_t)((N / cases[c].TN + 63) / 64); gy = (uint32_t)((M + cases[c].TM - 1) / cases[c].TM); break;
+      case M_FAST: gx = (uint32_t)(((M / cases[c].TM) * (N / cases[c].TN) + 63) / 64); break;
+      case SHARED:
+        if (N % cases[c].BN || M % cases[c].BM) { printf("  %s: tile does not divide %dx%d\n", cases[c].label, M, N); return 1; }
+        gx = (uint32_t)(N / cases[c].BN); gy = (uint32_t)(M / cases[c].BM); break;
+    }
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL};
     CHECK(vkBeginCommandBuffer(cb, &bi));
     vkCmdResetQueryPool(cb, qp, 0, 2);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &dss[cases[c].transposed], 0, NULL);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &dss[cases[c].layout], 0, NULL);
     vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
     vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, qp, 0);
     vkCmdDispatch(cb, gx, gy, 1);
@@ -231,7 +268,7 @@ int main(int argc, char **argv) {
     double med = dev_t[runs / 2];
     if (cases[c].kind == PEAK) {
       printf("  %-34s device %7.3f ms | %6.0f GFLOPS (fp16 fma)\n", cases[c].label, med,
-             PEAK_GROUPS * 64.0 * 1024 * 8 * 4 * 2 / (med * 1e6));
+             gx * 64.0 * 1024 * 8 * 4 * 2 / (med * 1e6));
       vkDestroyPipeline(dev, pl, NULL);
       continue;
     }
@@ -239,6 +276,13 @@ int main(int argc, char **argv) {
       printf("  %-34s device %7.3f ms | %5.1f GB/s\n", cases[c].label, med, sizeof(h16) * (double)N * K / (med * 1e6));
       vkDestroyPipeline(dev, pl, NULL);
       continue;
+    }
+    memset(Y, 0, sizeof(h16) * M * N);  // a kernel that skips outputs must not pass on the previous case's results
+    for (int r = 0; r < 1; r++) {
+      VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &cb, 0, NULL};
+      CHECK(vkQueueSubmit(queue, 1, &si, fence));
+      CHECK(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX));
+      CHECK(vkResetFences(dev, 1, &fence));
     }
     double worst = 0;
     for (int s = 0; s < 64; s++) {

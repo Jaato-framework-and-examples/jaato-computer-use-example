@@ -1,5 +1,6 @@
 #version 450
 #include "common.glsl"
+layout(local_size_x = 64) in;
 // M = 1: one output per invocation, streaming its weight row (memory-bound).
 void main() {
   int n = int(gl_GlobalInvocationID.x);

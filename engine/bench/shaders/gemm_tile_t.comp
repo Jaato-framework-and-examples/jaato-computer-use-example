@@ -1,5 +1,6 @@
 #version 450
 #include "common.glsl"
+layout(local_size_x = 64) in;
 // gemm_tile.comp on transposed weights Wt[K/4][N]: an invocation's TN outputs
 // are adjacent, and neighbouring invocations read neighbouring memory.
 void main() {

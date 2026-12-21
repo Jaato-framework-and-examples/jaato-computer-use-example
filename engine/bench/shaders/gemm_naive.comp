@@ -1,5 +1,6 @@
 #version 450
 #include "common.glsl"
+layout(local_size_x = 64) in;
 // One output per invocation, fp32 accumulation.
 void main() {
   int n = int(gl_GlobalInvocationID.x), m = int(gl_GlobalInvocationID.y);
