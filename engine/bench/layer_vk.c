@@ -533,7 +533,7 @@ static void embed(const Model *md, int id, h16 *dst) {
 #include "sampling.h"  // token choice
 
 #define NGP 11  // generation passes per layer
-#define GV(n) (uint32_t)(((n) / 4 + 31) / 32)  // gemv_q8 32x8: 4 outputs per invocation, 32 per workgroup
+#define GV(n) (uint32_t)(((n) / 4 + 63) / 64)  // gemv_q8 64x4, unrolled: 4 outputs per invocation, 64 per workgroup (results/run_decode_q8_unroll.txt)
 #define NG (NGP * LAYERS + 2)
 // Everything generation keeps between calls: weights, KV caches, both pass lists.
 typedef struct {
@@ -838,15 +838,19 @@ static int run_decode(Ctx *c, int bits, int runs) {
   }, v8[] = {
       {"32x8", gemv_q8_32x8_spv, gemv_q8_32x8_spv_len, 32, 4},
       {"64x4", gemv_q8_64x4_spv, gemv_q8_64x4_spv_len, 64, 4},
+      {"32x8u4", gemv_q8_32x8_u4_spv, gemv_q8_32x8_u4_spv_len, 32, 4},
+      {"32x8u32", gemv_q8_32x8_u32_spv, gemv_q8_32x8_u32_spv_len, 32, 4},
+      {"64x4u4", gemv_q8_64x4_u4_spv, gemv_q8_64x4_u4_spv_len, 64, 4},
+      {"64x4u32", gemv_q8_64x4_u32_spv, gemv_q8_64x4_u32_spv_len, 64, 4},
   }, v4[] = {
       {"32x8", gemv_q4_32x8_spv, gemv_q4_32x8_spv_len, 32, 8},
       {"64x4", gemv_q4_64x4_spv, gemv_q4_64x4_spv_len, 64, 8},
   }, *v = bits == 16 ? v16 : bits == 8 ? v8 : v4;
-  const int NV = bits == 16 ? 4 : 2;
+  const int NV = bits == 16 ? 4 : bits == 8 ? 6 : 2;
   #define DSET(d) (d.sc.size ? set_of(4, &x, &d.w, &y, &d.sc) : set_of(3, &x, &d.w, &y))
   #define PASS(nm, d, vi, ds_) (Pass){nm, pl[vi], ds_, (uint32_t)((d.N / v[vi].out + v[vi].NT - 1) / v[vi].NT), 1, 1, \
                                       {1, d.N, d.K, 1, d.N, 0}}
-  VkPipeline pl[4];
+  VkPipeline pl[6];
   for (int vi = 0; vi < NV; vi++) pl[vi] = make_pipeline(playout, v[vi].spv, v[vi].len);
   printf("one shape at a time (layer 0), median of %d runs:\n", runs);
   for (int j = 0; j < 6; j++) {
@@ -918,7 +922,7 @@ static void setup(Ctx *c) {
                make_pipeline(playout, add_spv, add_spv_len),
                make_pipeline(playout, gemm_splitk_8x4_q8_spv, gemm_splitk_8x4_q8_spv_len),
                make_pipeline(playout, gemm_reg_8x4_mf_q8_spv, gemm_reg_8x4_mf_q8_spv_len),
-               make_pipeline(playout, gemv_q8_32x8_spv, gemv_q8_32x8_spv_len),
+               make_pipeline(playout, gemv_q8_64x4_u32_spv, gemv_q8_64x4_u32_spv_len),
                make_pipeline(playout, attn_decode_spv, attn_decode_spv_len)};
 
   VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL,

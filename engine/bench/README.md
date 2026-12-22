@@ -489,6 +489,16 @@ prompt + generated tokens and compares each generated token with its top-1.
 - Tokenization runs on the PC (ids in, ids out); a tokenizer on the tablet is
   not done.
 
+### 15. The 8-bit generation kernel, unrolled (`results/run_decode_q8_unroll.txt`)
+
+The 8-bit matrix-vector kernel (`gemv_q.comp`) looped over each 32-input group one input at a
+time. Unrolling that loop (`UNROLL` 4 or 32) lets the loads overlap: one token's 36 layers took
+63.0-65.9 ms instead of 75.5 ms (weights read at 42 GB/s instead of 39), every shape matching a
+CPU dot product. The engine now generates with the 64x4, unroll-32 build: 84.8-85.7 ms of GPU
+per token instead of 88-92 (10.6-10.9 tokens/s), with identical tokens; the step's other
+passes (attention, norms) take the rest. The lm_head (2048 -> 151936) still reads at only about
+20 GB/s (15-18 ms of the token, 10% of its bytes); why is not established.
+
 ## Where this leaves the design
 
 | Part | Measured choice |

@@ -64,6 +64,10 @@ spv gemv_kn gemv_kn_64x4 -DNT=64 -DKS=4
 spv gemv_kn gemv_kn_8x32 -DNT=8 -DKS=32
 spv gemv_q gemv_q8_64x4 -DNT=64 -DKS=4
 spv gemv_q gemv_q8_32x8 -DNT=32 -DKS=8
+spv gemv_q gemv_q8_32x8_u4 -DNT=32 -DKS=8 -DUNROLL=4
+spv gemv_q gemv_q8_32x8_u32 -DNT=32 -DKS=8 -DUNROLL=32
+spv gemv_q gemv_q8_64x4_u4 -DNT=64 -DKS=4 -DUNROLL=4
+spv gemv_q gemv_q8_64x4_u32 -DNT=64 -DKS=4 -DUNROLL=32
 spv gemv_q gemv_q4_64x4 -DNT=64 -DKS=4 -DQ4
 spv gemv_q gemv_q4_32x8 -DNT=32 -DKS=8 -DQ4
 spv peak peak

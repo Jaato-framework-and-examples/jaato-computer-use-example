@@ -8,6 +8,9 @@
 // or 8 nibbles stored +8 (Q4), so every invocation reads 4 bytes per k and
 // neighbouring invocations read neighbouring memory. Workgroup NT x KS as in
 // gemv_kn.comp; K/KS must be a multiple of 32.
+#ifndef UNROLL
+#define UNROLL 1
+#endif
 #ifdef Q4
 #define OUT 8
 #else
@@ -29,7 +32,9 @@ void main() {
     for (int g = ly * KL; g < (ly + 1) * KL; g += 32) {
       vec4 a[OUT / 4];
       [[unroll]] for (int j = 0; j < OUT / 4; j++) a[j] = vec4(0.0);
-      for (int k = g; k < g + 32; k++) {
+      // UNROLL inputs per step, unrolled, so their loads can be in flight together (1 = one at a time)
+      for (int k0 = g; k0 < g + 32; k0 += UNROLL) [[unroll]] for (int c = 0; c < UNROLL; c++) {
+        int k = k0 + c;
         uint w = Wq[k * NU + u];
         float xk = float(X[k]);
 #ifdef Q4

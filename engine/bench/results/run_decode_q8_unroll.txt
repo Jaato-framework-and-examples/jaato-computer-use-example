@@ -1,0 +1,32 @@
+# layer_vk decode q8 10: one token's 8-bit weight reads (random weights quantised as export_q8.py; every shape checked vs a CPU dot product).
+# Variants: workgroup NT x KS, and UNROLL inputs per unrolled step of the 32-input group (gemv_q.comp; no suffix = UNROLL 1, the previous kernel).
+
+fp->q8 weights: 36 layers + lm_head, 3.28 GB, ready in 17.2 s; MemAvailable 6091 -> 2191 MB
+  gate 2048 -> 11008       32x8     1.840 ms |   24.0 MB at  13.0 GB/s | error 0.001 (OK)
+  gate 2048 -> 11008       64x4     1.677 ms |   24.0 MB at  14.3 GB/s | error 0.001 (OK)
+  gate 2048 -> 11008       32x8u4   1.096 ms |   24.0 MB at  21.9 GB/s | error 0.001 (OK)
+  gate 2048 -> 11008       32x8u32   0.808 ms |   24.0 MB at  29.7 GB/s | error 0.001 (OK)
+  gate 2048 -> 11008       64x4u4   1.082 ms |   24.0 MB at  22.1 GB/s | error 0.001 (OK)
+  gate 2048 -> 11008       64x4u32   1.102 ms |   24.0 MB at  21.7 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       32x8     4.007 ms |   24.0 MB at   6.0 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       64x4     4.214 ms |   24.0 MB at   5.7 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       32x8u4   2.330 ms |   24.0 MB at  10.3 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       32x8u32   2.858 ms |   24.0 MB at   8.4 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       64x4u4   2.510 ms |   24.0 MB at   9.5 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       64x4u32   2.886 ms |   24.0 MB at   8.3 GB/s | error 0.001 (OK)
+  lm_head 2048 -> 151936   32x8    18.075 ms |  330.6 MB at  18.3 GB/s | error 0.001 (OK)
+  lm_head 2048 -> 151936   64x4    17.462 ms |  330.6 MB at  18.9 GB/s | error 0.001 (OK)
+  lm_head 2048 -> 151936   32x8u4  16.811 ms |  330.6 MB at  19.7 GB/s | error 0.001 (OK)
+  lm_head 2048 -> 151936   32x8u32  16.855 ms |  330.6 MB at  19.6 GB/s | error 0.001 (OK)
+  lm_head 2048 -> 151936   64x4u4  15.957 ms |  330.6 MB at  20.7 GB/s | error 0.001 (OK)
+  lm_head 2048 -> 151936   64x4u32  15.283 ms |  330.6 MB at  21.6 GB/s | error 0.001 (OK)
+one token, 32x8  : 36 layers   75.5 ms; with lm_head   84.6 ms GPU (83.9-85.7), wall   85.7 ms | 3.28 GB at 38.7 GB/s -> 11.8 tokens/s (attention not included)
+one token, 64x4  : 36 layers   89.7 ms; with lm_head  103.4 ms GPU (101.8-104.9), wall  104.1 ms | 3.28 GB at 31.7 GB/s -> 9.7 tokens/s (attention not included)
+one token, 32x8u4: 36 layers   64.3 ms; with lm_head   81.0 ms GPU (80.0-82.3), wall   82.0 ms | 3.28 GB at 40.5 GB/s -> 12.3 tokens/s (attention not included)
+one token, 32x8u32: 36 layers   65.9 ms; with lm_head   81.7 ms GPU (81.0-83.1), wall   82.3 ms | 3.28 GB at 40.2 GB/s -> 12.2 tokens/s (attention not included)
+one token, 64x4u4: 36 layers   64.8 ms; with lm_head   78.3 ms GPU (77.9-79.8), wall   79.3 ms | 3.28 GB at 41.9 GB/s -> 12.8 tokens/s (attention not included)
+one token, 64x4u32: 36 layers   63.0 ms; with lm_head   77.6 ms GPU (76.4-78.6), wall   78.1 ms | 3.28 GB at 42.3 GB/s -> 12.9 tokens/s (attention not included)
+
+## Generation with 64x4u32 (layer_vk gen ... greedy; identical tokens to results/run_gen_vk.txt):
+chat_bluetooth, 128 tokens: GPU per token median 85.7 ms, 10.9 tokens/s (before: 88-90 ms, 10.0-10.3)
+agent_wifi, 13 tokens:     GPU per token median 84.8 ms, 10.6 tokens/s (before: 92 ms, 9.5-9.9)
