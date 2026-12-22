@@ -25,7 +25,10 @@ const log = (m) => postMessage({log: m});
   py.FS.writeFile('/models/tokenizer.json', new Uint8Array(await tokenizer));
   await packages;
   log(`[ready] ${ms()} ms`);
-  py.FS.mkdirTree('/ws');
+  // the workspace's jaato config: the profile set mali-g720 (profile chat)
+  const prof = '.jaato/profiles/mali-g720/chat.yaml';
+  py.FS.mkdirTree('/ws/.jaato/profiles/mali-g720');
+  py.FS.writeFile('/ws/' + prof, new Uint8Array(await get('jaato_ws/' + prof)));
   try { await py.runPythonAsync(await (await fetch('jaato_session.py')).text()); }
   catch (e) { log('[fatal] ' + e.message); }
   log(`[done] ${ms()} ms`);

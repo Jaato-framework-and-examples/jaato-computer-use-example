@@ -32,12 +32,17 @@ are refused (`NotImplementedError`), never dropped.
 - **Chat template**: identical to Qwen2.5's own Jinja template
   (`tokenizer_config.json`, rendered with jinja2) without a system message, with
   several turns, and with an empty system message.
-- **In the app** (`../app/web/jaato.html`): jaato discovers the plugin from the
-  wheel's entry point, opens a session with it, and counts tokens with its
-  tokenizer. The first turn then stops at jaato's pre-flight check: with
-  `plugins=[]` (and base instructions suppressed) the session still carries
-  9143 tokens of plugin instructions and tools (notebook 5165, todo 1398,
-  file_edit 1083, memory 729, clarification 623, courier 145) against the
-  engine's 4096-token context. jaato's code says an explicit plugin list should
-  wire only those plugins plus introspection; why these six are counted is not
-  established yet.
+- **In the app** (`../app/web/jaato.html`, jaato 1.3.0rc88 bundle, profile
+  `chat` of the set `mali-g720`: `plugins: []`, base instructions suppressed):
+  jaato discovers the plugin from the wheel's entry point, opens the session,
+  and the **first turn is answered on the tablet's GPU in 24.8 s** (a
+  175-token paragraph). No tool schemas reached the provider.
+  - A first try without a profile and on the WASM spike's older jaato carried
+    9143 tokens of plugins (notebook 5165, todo 1398, file_edit 1083, memory 729,
+    clarification 623, courier 145): a session without a profile loads every
+    plugin, and the spike branch predates #2183 / #2189.
+  - **The second turn is refused** by jaato's pre-flight check: "Payload of 4356
+    prompt tokens". jaato's budget counted 18 tokens for turn 1 (`system: 0`)
+    while the provider reported 392 (the whole rendered prompt), and jaato
+    scales later estimates by that ratio: 200 x 392/18 = 4356. The real prompt
+    would be about 600 tokens.
