@@ -1,0 +1,11 @@
+# deploy.sh (PROMPT_IDS = prompts/agent_wifi.txt via gen_check.py encode), then the app's probe page (web/index.html).
+# Console lines from logcat (tag TabletEngine). Same 13 tokens as layer_vk gen (bench results/run_gen_vk.txt).
+worker: Pyodide 0.28.3 loaded in 1414 ms
+python: engine opened in 1.8 s (run_sync)
+python: run 1: 341 prompt tokens -> 13 new: 4913 14172 788 330 30047 497 330 1252 788 220 19 92 151645
+python: run 1: 3.80 s; engine prompt 2522 ms, steps 1275 ms, GPU 92.8 ms/step
+python: run 2: 341 prompt tokens -> 13 new: 4913 14172 788 330 30047 497 330 1252 788 220 19 92 151645
+python: run 2: 3.40 s; engine prompt 2174 ms, steps 1209 ms, GPU 91.3 ms/step
+worker: done
+
+# The two earlier runs the same evening: run 1 3.71 / 3.58 s, run 2 3.46 s; identical tokens.

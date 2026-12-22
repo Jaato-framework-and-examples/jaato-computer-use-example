@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tablet engine probe</title>
+<pre id="log" style="white-space: pre-wrap; word-break: break-all">starting\n</pre>
+<script src="engine_bridge.js"></script>
+<script>
+// Probe: Python in a Pyodide worker generates through the GPU engine, blocking
+// in a synchronous function with pyodide.ffi.run_sync.
+const out = document.getElementById('log');
+function log(s) { out.textContent += s + '\n'; console.log(s); }
+const w = new Worker('probe_worker.js');
+w.addEventListener('message', (e) => { if (e.data.log) log(e.data.log); });
+attachEngine(w);
+</script>

@@ -32,6 +32,7 @@
 //      adb shell /data/local/tmp/layer_vk decode fp16|q8|q4 [runs]   (one token's weight reads, M = 1)
 // softmax-diag also times the softmax pass alone and diagnostic builds of it
 // (reads only; transposed output, and its writes alone) on each configuration's scores.
+#include <errno.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -40,6 +41,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "engine.h"    // the library interface, at the end of this file
 #include "qwen_ref.h"  // shapes, test weights, float reference layer
 #include "vk_spv.h"    // embedded SPIR-V (build.sh)
 #include "vk_util.h"   // device setup, buffers, pipelines
@@ -423,7 +425,7 @@ static void load_real(Model *md, const char *dir, int TC) {
   Q8 = 1;
   for (int l = 0; l < LAYERS; l++) {
     snprintf(path, sizeof path, "%s/L%d.bin", dir, l);
-    if (!(f = fopen(path, "rb"))) { printf("cannot open %s\n", path); exit(1); }
+    if (!(f = fopen(path, "rb"))) { printf("cannot open %s: %s\n", path, strerror(errno)); exit(1); }
     LayerW *x = &md->w[l];
     memset(x, 0, sizeof *x);
     read_into(f, &x->wqkv, (size_t)D * NQKV, "qkv");
@@ -537,92 +539,97 @@ static int argmax16(const h16 *v, int n) {
 
 #define NGP 11  // generation passes per layer
 #define GV(n) (uint32_t)(((n) / 4 + 31) / 32)  // gemv_q8 32x8: 4 outputs per invocation, 32 per workgroup
-static int run_gen(Ctx *c, const char *dir, const char *ids_path, int max_new, const char *out_path) {
-  FILE *f = fopen(ids_path, "rb");
-  if (!f) { printf("cannot open %s\n", ids_path); return 1; }
-  int32_t n;
-  if (fread(&n, 4, 1, f) != 1) { printf("short read: token count\n"); return 1; }
-  int32_t *ids = malloc(sizeof(int32_t) * (n + max_new));
-  if (fread(ids, 4, n, f) != (size_t)n) { printf("short read: ids\n"); return 1; }
-  fclose(f);
-  const int M = MT, chunks = (n + M - 1) / M, TC = ((n + max_new + M - 1) / M) * M;
-  if (TC > 7168) { printf("cache capacity %d over attn_decode.comp's TMAX 7168\n", TC); return 1; }
-  long mem0 = mem_available_mb();
-  double t0 = now_ms();
-  static Model md;
-  load_real(&md, dir, TC);
-  printf("real weights (8-bit) loaded in %.1f s; MemAvailable %ld -> %ld MB; prompt %d tokens, up to %d new\n",
-         (now_ms() - t0) / 1e3, mem0, mem_available_mb(), n, max_new);
+#define NG (NGP * LAYERS + 2)
+// Everything generation keeps between calls: weights, KV caches, both pass lists.
+typedef struct {
+  Ctx *c;
+  int TC;
+  Model md;
+  Scratch s;
+  Buf xa, xb, lg, gx, gy, xn, qkv, qt, att, o, hn, h, gt, up, mm, dn, logits, cs, sn;
+  Pass pass[NPT], gp[NG];
+  h16 lcopy[VOCAB];
+} Gen;
 
-  // prompt
-  Scratch s = make_scratch(TC);
-  Buf xa = make_buf(sizeof(h16) * M * D), xb = make_buf(sizeof(h16) * M * D), lg = make_buf(sizeof(h16) * M * VOCAB);
-  Pass *pass = malloc(sizeof(Pass) * NPT);
-  prompt_passes(pass, &md, &s, &xa, &xb, &lg);
-  double tp = 0, wp0 = now_ms();
+static Gen *gen_open(Ctx *c, const char *dir, int TC) {
+  if (TC > 7168) { printf("cache capacity %d over attn_decode.comp's TMAX 7168\n", TC); exit(1); }
+  Gen *e = calloc(1, sizeof(Gen));
+  e->c = c;
+  e->TC = TC;
+  load_real(&e->md, dir, TC);
+  Model *md = &e->md;
+  const int M = MT;
+  // prompt passes (128-token chunks)
+  e->s = make_scratch(TC);
+  e->xa = make_buf(sizeof(h16) * M * D); e->xb = make_buf(sizeof(h16) * M * D);
+  e->lg = make_buf(sizeof(h16) * M * VOCAB);
+  prompt_passes(e->pass, md, &e->s, &e->xa, &e->xb, &e->lg);
+  // generation passes, one token: gx -> 36 layers -> gx -> final norm -> lm_head -> logits
+  Buf *bs[] = {&e->gx, &e->gy, &e->xn, &e->o, &e->hn, &e->h, &e->dn, &e->att};
+  for (size_t i = 0; i < sizeof bs / sizeof bs[0]; i++) *bs[i] = make_buf(sizeof(h16) * D);
+  e->qkv = make_buf(sizeof(h16) * NQKV); e->qt = make_buf(sizeof(h16) * NH * HD);
+  e->gt = make_buf(sizeof(h16) * FF); e->up = make_buf(sizeof(h16) * FF); e->mm = make_buf(sizeof(h16) * FF);
+  e->logits = make_buf(sizeof(h16) * VOCAB);
+  e->cs = make_buf(sizeof(h16) * HD); e->sn = make_buf(sizeof(h16) * HD);
+  for (int l = 0; l < LAYERS; l++) {
+    LayerW *w = &md->w[l];
+    Buf *x = l % 2 ? &e->gy : &e->gx, *y = l % 2 ? &e->gx : &e->gy;
+    Pass q[NGP] = {
+        {"rmsnorm", P_.rms, set_of(3, x, &w->g1, &e->xn), 1, 1, 1, {1}},
+        {"qkv", P_.gemv_q8, set_of(4, &e->xn, &w->wqkv, &e->qkv, &w->sqkv), GV(NQKV), 1, 1, {1, NQKV, D, 1, NQKV, 0}},
+        {"bias + rotary + cache", P_.qkv, set_of(7, &e->qkv, &w->bqkv, &e->cs, &e->sn, &e->qt, &md->kc[l], &md->vc[l]),
+         20, 1, 1, {1}},
+        {"attention", P_.attn1, set_of(4, &e->qt, &md->kc[l], &md->vc[l], &e->att), NH, 1, 1, {1}},
+        {"o", P_.gemv_q8, set_of(4, &e->att, &w->wo, &e->o, &w->so), GV(D), 1, 1, {1, D, D, 1, D, 0}},
+        {"residual + rmsnorm", P_.rms_add, set_of(5, x, &w->g2, &e->hn, &e->o, &e->h), 1, 1, 1, {1}},
+        {"gate", P_.gemv_q8, set_of(4, &e->hn, &w->wg, &e->gt, &w->sg), GV(FF), 1, 1, {1, FF, D, 1, FF, 0}},
+        {"up", P_.gemv_q8, set_of(4, &e->hn, &w->wu, &e->up, &w->su), GV(FF), 1, 1, {1, FF, D, 1, FF, 0}},
+        {"swiglu", P_.swiglu, set_of(3, &e->gt, &e->mm, &e->up), G(FF), 1, 1, {1}},
+        {"down", P_.gemv_q8, set_of(4, &e->mm, &w->wd, &e->dn, &w->sd), GV(D), 1, 1, {1, D, FF, 1, D, 0}},
+        {"residual", P_.add, set_of(3, &e->h, &e->dn, y), G(D / 4), 1, 1, {1}},
+    };
+    memcpy(e->gp + l * NGP, q, sizeof q);
+  }
+  e->gp[NG - 2] = (Pass){"final rmsnorm", P_.rms, set_of(3, &e->gx, &md->gn, &e->xn), 1, 1, 1, {1}};
+  e->gp[NG - 1] = (Pass){"lm_head", P_.gemv_q8, set_of(4, &e->xn, &md->lmq, &e->logits, &md->lms), GV(VOCAB), 1, 1,
+                         {1, VOCAB, D, 1, VOCAB, 0}};
+  return e;
+}
+
+// Greedy generation after ids[0..n-1]: the prompt in 128-token chunks, then one
+// submission per token. Returns the number of new tokens, -1 if over capacity.
+static int gen_run(Gen *e, const int32_t *ids, int n, int max_new, const int32_t *stop, int nstop, engine_token_fn fn,
+                   void *user, engine_stats *st) {
+  if (n < 1 || n + max_new > e->TC) return -1;
+  Ctx *c = e->c;
+  Model *md = &e->md;
+  const int M = MT, chunks = (n + M - 1) / M, TC = e->TC;
+  double t0 = now_ms(), tl;
   int next = 0;
   for (int ch = 0; ch < chunks; ch++) {
     int C = ch * M, rows = n - C < M ? n - C : M;
-    memset(xa.map, 0, xa.size);
-    for (int r = 0; r < rows; r++) embed(&md, ids[C + r], (h16 *)xa.map + (size_t)r * D);
-    double tl;
-    tp += prompt_chunk(c, pass, &s, C, TC, &tl);
-    if (ch == chunks - 1) next = argmax16((h16 *)lg.map + (size_t)(rows - 1) * VOCAB, VOCAB);
+    memset(e->xa.map, 0, e->xa.size);
+    for (int r = 0; r < rows; r++) embed(md, ids[C + r], (h16 *)e->xa.map + (size_t)r * D);
+    prompt_chunk(c, e->pass, &e->s, C, TC, &tl);
+    if (ch == chunks - 1) {  // the last prompt token's logits give the first new token
+      memcpy(e->lcopy, (h16 *)e->lg.map + (size_t)(rows - 1) * VOCAB, sizeof(h16) * VOCAB);
+      next = argmax16(e->lcopy, VOCAB);
+    }
   }
-  printf("prompt: %d tokens in %.2f s GPU, %.2f s wall (embeddings included)\n", n, tp / 1e3, (now_ms() - wp0) / 1e3);
-
-  // generation passes, one token: x (xa) -> 36 layers -> xa -> final norm -> lm_head -> logits
-  Buf gx = make_buf(sizeof(h16) * D), gy = make_buf(sizeof(h16) * D), xn = make_buf(sizeof(h16) * D),
-      qkv = make_buf(sizeof(h16) * NQKV), qt = make_buf(sizeof(h16) * NH * HD), att = make_buf(sizeof(h16) * D),
-      o = make_buf(sizeof(h16) * D), hn = make_buf(sizeof(h16) * D), h = make_buf(sizeof(h16) * D),
-      gt = make_buf(sizeof(h16) * FF), up = make_buf(sizeof(h16) * FF), mm = make_buf(sizeof(h16) * FF),
-      dn = make_buf(sizeof(h16) * D), logits = make_buf(sizeof(h16) * VOCAB), cs = make_buf(sizeof(h16) * HD),
-      sn = make_buf(sizeof(h16) * HD);
-  const int NG = NGP * LAYERS + 2;
-  Pass *gp = malloc(sizeof(Pass) * NG);
-  for (int l = 0; l < LAYERS; l++) {
-    LayerW *w = &md.w[l];
-    Buf *x = l % 2 ? &gy : &gx, *y = l % 2 ? &gx : &gy;
-    Pass q[NGP] = {
-        {"rmsnorm", P_.rms, set_of(3, x, &w->g1, &xn), 1, 1, 1, {1}},
-        {"qkv", P_.gemv_q8, set_of(4, &xn, &w->wqkv, &qkv, &w->sqkv), GV(NQKV), 1, 1, {1, NQKV, D, 1, NQKV, 0}},
-        {"bias + rotary + cache", P_.qkv, set_of(7, &qkv, &w->bqkv, &cs, &sn, &qt, &md.kc[l], &md.vc[l]), 20, 1, 1, {1}},
-        {"attention", P_.attn1, set_of(4, &qt, &md.kc[l], &md.vc[l], &att), NH, 1, 1, {1}},
-        {"o", P_.gemv_q8, set_of(4, &att, &w->wo, &o, &w->so), GV(D), 1, 1, {1, D, D, 1, D, 0}},
-        {"residual + rmsnorm", P_.rms_add, set_of(5, x, &w->g2, &hn, &o, &h), 1, 1, 1, {1}},
-        {"gate", P_.gemv_q8, set_of(4, &hn, &w->wg, &gt, &w->sg), GV(FF), 1, 1, {1, FF, D, 1, FF, 0}},
-        {"up", P_.gemv_q8, set_of(4, &hn, &w->wu, &up, &w->su), GV(FF), 1, 1, {1, FF, D, 1, FF, 0}},
-        {"swiglu", P_.swiglu, set_of(3, &gt, &mm, &up), G(FF), 1, 1, {1}},
-        {"down", P_.gemv_q8, set_of(4, &mm, &w->wd, &dn, &w->sd), GV(D), 1, 1, {1, D, FF, 1, D, 0}},
-        {"residual", P_.add, set_of(3, &h, &dn, y), G(D / 4), 1, 1, {1}},
-    };
-    memcpy(gp + l * NGP, q, sizeof q);
-  }
-  gp[NG - 2] = (Pass){"final rmsnorm", P_.rms, set_of(3, &gx, &md.gn, &xn), 1, 1, 1, {1}};
-  gp[NG - 1] = (Pass){"lm_head", P_.gemv_q8, set_of(4, &xn, &md.lmq, &logits, &md.lms), GV(VOCAB), 1, 1,
-                      {1, VOCAB, D, 1, VOCAB, 0}};
-  double tsp = c->props.limits.timestampPeriod, gpu[4096], wall[4096], t_emb[4096], t_rec[4096], t_sub[4096], t_arg[4096], t_cpy[4096];
-  h16 *lcopy = malloc(sizeof(h16) * VOCAB);
-  {
-    VkPhysicalDeviceMemoryProperties mp;
-    vkGetPhysicalDeviceMemoryProperties(phys, &mp);
-    printf("memory types (property flags; 0x8 = HOST_CACHED):");
-    for (uint32_t i = 0; i < mp.memoryTypeCount; i++) printf(" %u:0x%x", i, mp.memoryTypes[i].propertyFlags);
-    printf("\n");
-  }
+  const double t1 = now_ms(), tsp = c->props.limits.timestampPeriod;
+  double *gpu = malloc(sizeof(double) * (max_new + 1));
   int g = 0;
-  const double wg0 = now_ms();
-  while (g < max_new) {
-    ids[n + g] = next;
+  for (;;) {
     g++;
-    if (next == 151643 || next == 151645 || g == max_new) break;  // <|endoftext|>, <|im_end|>
-    double w0 = now_ms();
+    fn(user, next);
+    int stopped = 0;
+    for (int i = 0; i < nstop; i++) stopped |= next == stop[i];
+    if (stopped || g == max_new) break;
     const int C = n + g - 1;  // position of the token being fed
-    embed(&md, next, gx.map);
-    rotary_rows(&cs, &sn, C, 1);
-    double w1 = now_ms();
+    embed(md, next, e->gx.map);
+    rotary_rows(&e->cs, &e->sn, C, 1);
     for (int l = 0; l < LAYERS; l++) {  // cache position and length for this token
-      Pass *q = gp + l * NGP;
+      Pass *q = e->gp + l * NGP;
       int pc[6] = {1, C, C + 1, 0, TC, 0};
       memcpy(q[2].pc, pc, sizeof pc);
       memcpy(q[3].pc, pc, sizeof pc);
@@ -631,43 +638,54 @@ static int run_gen(Ctx *c, const char *dir, const char *ids_path, int max_new, c
     CHECK(vkBeginCommandBuffer(c->cb, &bi));
     vkCmdResetQueryPool(c->cb, c->qp, 0, 2);
     vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c->qp, 0);
-    record(c->cb, gp, NG, c->qp, NG);
+    record(c->cb, e->gp, NG, c->qp, NG);
     CHECK(vkEndCommandBuffer(c->cb));
-    double w2 = now_ms();
     submit_wait(c);
-    double w3 = now_ms();
     uint64_t ts[2];
     CHECK(vkGetQueryPoolResults(dev, c->qp, 0, 2, sizeof ts, ts, sizeof(uint64_t),
                                 VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
-    memcpy(lcopy, logits.map, sizeof(h16) * VOCAB);  // read out of the mapped GPU buffer
-    double w35 = now_ms();
-    next = argmax16(lcopy, VOCAB);
-    double w4 = now_ms();
-    t_cpy[g - 1] = w35 - w3;
     gpu[g - 1] = (ts[1] - ts[0]) * tsp / 1e6;
-    wall[g - 1] = w4 - w0;
-    t_emb[g - 1] = w1 - w0; t_rec[g - 1] = w2 - w1; t_sub[g - 1] = w3 - w2; t_arg[g - 1] = w4 - w3;
+    // copy out first: the buffer is not host-cached, element-wise reads cost 26 ms (results/run_gen_vk.txt)
+    memcpy(e->lcopy, e->logits.map, sizeof(h16) * VOCAB);
+    next = argmax16(e->lcopy, VOCAB);
   }
-  const double wall_all = now_ms() - wg0;
-  int steps = g - 1;  // one-token submissions (the first new token came from the prompt)
+  int steps = g - 1;
+  qsort(gpu, steps, sizeof(double), cmp_d);
+  *st = (engine_stats){n, g, t1 - t0, now_ms() - t1, steps ? gpu[steps / 2] : 0};
+  free(gpu);
+  return g;
+}
+
+static void collect(void *user, int32_t token) {
+  int32_t *out = user;
+  out[++out[0]] = token;  // out[0] counts
+}
+static int run_gen(Ctx *c, const char *dir, const char *ids_path, int max_new, const char *out_path) {
+  FILE *f = fopen(ids_path, "rb");
+  if (!f) { printf("cannot open %s\n", ids_path); return 1; }
+  int32_t n;
+  if (fread(&n, 4, 1, f) != 1) { printf("short read: token count\n"); return 1; }
+  int32_t *ids = malloc(sizeof(int32_t) * n), *out = calloc(max_new + 1, sizeof(int32_t));
+  if (fread(ids, 4, n, f) != (size_t)n) { printf("short read: ids\n"); return 1; }
+  fclose(f);
+  long mem0 = mem_available_mb();
+  double t0 = now_ms();
+  Gen *e = gen_open(c, dir, ((n + max_new + MT - 1) / MT) * MT);
+  printf("real weights (8-bit) loaded in %.1f s; MemAvailable %ld -> %ld MB; prompt %d tokens, up to %d new\n",
+         (now_ms() - t0) / 1e3, mem0, mem_available_mb(), n, max_new);
+  const int32_t stop[] = {151643, 151645};  // <|endoftext|>, <|im_end|>
+  engine_stats st;
+  int g = gen_run(e, ids, n, max_new, stop, 2, collect, out, &st);
+  printf("prompt: %d tokens in %.2f s wall (embeddings included)\n", n, st.prompt_ms / 1e3);
   printf("generated %d tokens:", g);
-  for (int i = 0; i < g; i++) printf(" %d", ids[n + i]);
+  for (int i = 1; i <= g; i++) printf(" %d", out[i]);
   printf("\n");
-  if (steps > 0) {
-    double *all[7] = {gpu, wall, t_emb, t_rec, t_sub, t_arg, t_cpy};
-    for (int k = 0; k < 7; k++) qsort(all[k], steps, sizeof(double), cmp_d);
-    printf("per token, medians: embedding + rotary %.2f ms, recording %.2f ms, submit-to-fence %.1f ms, copying the"
-           " logits out %.2f ms, argmax on the copy %.2f ms\n",
-           t_emb[steps / 2], t_rec[steps / 2], t_sub[steps / 2], t_cpy[steps / 2], t_arg[steps / 2] - t_cpy[steps / 2]);
-    printf("one-token steps: %d; GPU per token median %.1f ms (%.1f-%.1f), wall median %.1f ms (embedding, recording,"
-           " argmax included) -> %.1f tokens/s; all steps %.2f s wall\n",
-           steps, gpu[steps / 2], gpu[0], gpu[steps - 1], wall[steps / 2], 1e3 / wall[steps / 2], wall_all / 1e3);
-  }
-  FILE *out = fopen(out_path, "wb");
-  if (!out) { printf("cannot write %s\n", out_path); return 1; }
-  fwrite(&g, 4, 1, out);
-  fwrite(ids + n, 4, g, out);
-  fclose(out);
+  if (g > 1)
+    printf("one-token steps: %d; GPU per token median %.1f ms; %.2f s wall -> %.1f tokens/s\n", g - 1,
+           st.step_gpu_ms_med, st.gen_ms / 1e3, (g - 1) / (st.gen_ms / 1e3));
+  if (!(f = fopen(out_path, "wb"))) { printf("cannot write %s\n", out_path); return 1; }
+  fwrite(out, 4, g + 1, f);  // count, then the tokens
+  fclose(f);
   return 0;
 }
 
@@ -809,11 +827,11 @@ static int run_decode(Ctx *c, int bits, int runs) {
   return 0;
 }
 
-int main(int argc, char **argv) {
-  Ctx c;
+// Device, layouts, descriptor pool, pipelines, command buffer, timestamps, fence.
+static void setup(Ctx *c) {
   uint32_t qfam;
-  vk_init(&c.props, &c.queue, &qfam);
-  printf("GPU: %s | Qwen2.5-3B, %d tokens per step, fp16\n", c.props.deviceName, MT);
+  vk_init(&c->props, &c->queue, &qfam);
+  printf("GPU: %s | Qwen2.5-3B, %d tokens per step, fp16\n", c->props.deviceName, MT);
 
   VkDescriptorSetLayoutBinding b[NB];
   for (int i = 0; i < NB; i++)
@@ -851,11 +869,17 @@ int main(int argc, char **argv) {
   CHECK(vkCreateCommandPool(dev, &cpi, NULL, &cpool));
   VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, cpool,
                                      VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
-  CHECK(vkAllocateCommandBuffers(dev, &cai, &c.cb));
+  CHECK(vkAllocateCommandBuffers(dev, &cai, &c->cb));
   VkQueryPoolCreateInfo qpi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 64, 0};
-  CHECK(vkCreateQueryPool(dev, &qpi, NULL, &c.qp));
+  CHECK(vkCreateQueryPool(dev, &qpi, NULL, &c->qp));
   VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, 0};
-  CHECK(vkCreateFence(dev, &fci, NULL, &c.fence));
+  CHECK(vkCreateFence(dev, &fci, NULL, &c->fence));
+}
+
+#ifndef ENGINE_LIB
+int main(int argc, char **argv) {
+  Ctx c;
+  setup(&c);
 
   if (argc > 1 && !strcmp(argv[1], "model")) {
     if (argc < 4) { printf("usage: layer_vk model <chunks> <repeats> [q8]\n"); return 1; }
@@ -1007,4 +1031,18 @@ int main(int argc, char **argv) {
     }
   }
   return 0;
+}
+#endif
+
+// ---- library interface (engine.h) ----
+static Ctx lib_ctx;
+static Gen *lib_gen;
+int engine_open(const char *dir, int ctx_tokens) {
+  setup(&lib_ctx);
+  lib_gen = gen_open(&lib_ctx, dir, ((ctx_tokens + MT - 1) / MT) * MT);
+  return 0;
+}
+int engine_generate(const int32_t *ids, int n, int max_new, const int32_t *stop, int nstop, engine_token_fn fn,
+                    void *user, engine_stats *st) {
+  return gen_run(lib_gen, ids, n, max_new, stop, nstop, fn, user, st);
 }

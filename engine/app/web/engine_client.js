@@ -1,0 +1,34 @@
+// Worker half of the bridge (engine_bridge.js): the GPU engine as promises.
+// From Python: pyodide.ffi.run_sync(js.engineGenerate(...)) blocks a
+// synchronous call until the promise settles (JSPI; the call must run under
+// runPythonAsync).
+let engineReq = 0, engineOpening = null;
+const enginePending = new Map();  // req -> {tokens, onToken, resolve, reject}
+addEventListener('message', (e) => {
+  const m = e.data;
+  if (m.engine === 'opened') {
+    const p = engineOpening; engineOpening = null;
+    m.ok ? p.resolve(m.ms) : p.reject(new Error('engine failed to open'));
+  } else if (m.engine === 'token') {
+    const p = enginePending.get(m.req);
+    p.tokens.push(m.token);
+    if (p.onToken) p.onToken(m.token);
+  } else if (m.engine === 'done') {
+    const p = enginePending.get(m.req); enginePending.delete(m.req);
+    if (m.st[0] < 0) p.reject(new Error("prompt + new tokens over the engine's context"));
+    else p.resolve({tokens: p.tokens, promptMs: m.st[1], genMs: m.st[2], stepGpuMs: m.st[3]});
+  }
+});
+// Loads the weights; resolves to the time it took (ms).
+function engineOpen() {
+  return new Promise((resolve, reject) => { engineOpening = {resolve, reject}; postMessage({engine: 'open'}); });
+}
+// Greedy generation after ids; onToken(token), if given, sees each new token as it
+// arrives. Resolves to {tokens, promptMs, genMs, stepGpuMs}.
+function engineGenerate(ids, maxNew, stop, onToken) {
+  const req = ++engineReq;
+  return new Promise((resolve, reject) => {
+    enginePending.set(req, {tokens: [], onToken, resolve, reject});
+    postMessage({engine: 'generate', req, ids: Array.from(ids), maxNew, stop: Array.from(stop)});
+  });
+}
