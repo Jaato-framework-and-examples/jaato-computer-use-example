@@ -28,9 +28,10 @@ w.addEventListener('message', (e) => {
 attachEngine(w);
 attachDevice(w);
 // tasks for the agent (agent_session.py awaits them with nextTask() in the worker)
-// a task given in the address (&task=...), as if typed: for tests from adb
-const given = new URLSearchParams(location.search).get('task');
-if (given) w.postMessage({task: given});
+// a task given in the address (&task=...), as if typed, optionally after &delay= seconds (so a test
+// can bring another app to the front first): for tests from adb
+const params = new URLSearchParams(location.search), given = params.get('task');
+if (given) setTimeout(() => w.postMessage({task: given}), 1000 * Number(params.get('delay') || 0));
 document.getElementById('taskform').addEventListener('submit', (e) => {
   e.preventDefault();
   const box = document.getElementById('task');

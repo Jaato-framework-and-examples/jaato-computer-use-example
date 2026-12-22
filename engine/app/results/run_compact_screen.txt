@@ -1,0 +1,19 @@
+# Compact screen text (engine/app/agent/a11y/annotate.py tree_text): no bounds, view id without its package prefix, short class names.
+# Measured on one real Settings screen (22 elements, captured locally; not committed: it holds personal labels):
+22 element lines: original format 1017 tokens, compact 474 tokens (53% fewer)
+example, original: [2] com.android.settings:id/sesl_switchbar_container '...' [l, t, r, b] <flags>
+example, compact:  [2] sesl_switchbar_container '...' <flags>
+
+## Read-only task with Settings in front ('What screen is this, and which options does it show?'):
+you> What screen is this, and which options does it show?
+[+  5.98s] [model 1]  4.18s: prompt 2034 (1792 reused) read 1.84s, 24 new in 2.31s: '<tool_call>\n{"name": "t_58c23298", "arguments": {}}\n</tool_call><|im_end|>'
+[+  6.08s] [tool] screen_observe  0.08s
+[+ 13.10s] [model 2]  6.99s: prompt 2243 (2048 reused) read 1.76s, 53 new in 5.22s: 'The current screen is in the Settings app. No actionable elements are visible he'
+[+ 14.73s] [tool] screen_recents  1.62s
+[+ 23.36s] [model 3]  8.60s: prompt 2500 (2176 reused) read 2.74s, 57 new in 5.84s: "The Recents screen is empty. There are no recent apps or tasks listed. Let's try"
+[+ 23.73s] [tool] screen_observe  0.35s
+[+ 42.44s] [model 4] 18.69s: prompt 3814 (2432 reused) read 11.05s, 66 new in 7.63s: "The Home screen shows various icons and options. I'll focus on the Spotify icon "
+[+ 43.41s] [tool] screen_tap  0.94s
+[error] PayloadExceedsContextError: Payload of 3894 prompt tokens + max_tokens=256 = 4150 would exceed context_limit=4096. GC has nothing droppable. Reduce max_tokens, switch to a larger-window model, or trim the agent profile (system_instructions, tools, body
+The first observation came before the operator approved Settings (empty screen); the model then opened Recents, the Home
+screen, and tapped Spotify (unrequested; Spotify stayed out of scope, nothing played), and the task overflowed the context.

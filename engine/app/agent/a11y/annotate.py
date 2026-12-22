@@ -39,8 +39,8 @@ def _visible(bounds: List[int], screen_w: int, screen_h: int) -> bool:
 
 
 def tree_text(obs: Observation, redactor: Optional[LabelRedactor] = None) -> str:
-    """Render the pruned tree as compact text the model reads alongside the
-    marked image: one line per node — ``ref``, id-or-class, label, bounds, flags.
+    """Render the pruned tree as compact text the model reads: one line per node — ``ref``,
+    id-or-class, label, flags (Mali engine app: no bounds; the original adds them).
     This is the grounding vocabulary even when no image is available. With a
     ``redactor``, secret-looking spans in labels are replaced (a11y/redact.py)."""
     snap = obs.snapshot
@@ -55,12 +55,15 @@ def tree_text(obs: Observation, redactor: Optional[LabelRedactor] = None) -> str
         header += f" (+{hidden} off screen — scroll to reveal them)"
     lines: List[str] = [header]
     for n in visible:
-        ident = n.view_id or n.cls
+        # (Mali engine app) compact for a 4096-token context: no bounds (coordinates are the
+        # controller's business: its recovery taps at a node's bounds by itself), the view id
+        # without its package prefix (the header has pkg=), and short class names.
+        ident = n.view_id.split("/")[-1] if n.view_id else (n.cls or "").split(".")[-1]
         flags = _render_flags(n.flags)
         label = (n.text or n.desc or "").replace("\n", " ")
         if redactor is not None:
             label = redactor.clean(label)
-        lines.append(f"[{n.ref}] {ident} {label!r} {n.bounds} <{flags}>")
+        lines.append(f"[{n.ref}] {ident} {label!r} <{flags}>")
     return "\n".join(lines)
 
 
