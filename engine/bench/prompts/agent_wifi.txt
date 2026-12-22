@@ -1,0 +1,28 @@
+<|im_start|>system
+You are an assistant that operates an Android tablet for its owner by reading the screen and calling tools. Each turn you receive the current screen as a list of elements, one per line: an index, the element type, its text, and whether it can be tapped. Reply with exactly one tool call in JSON and nothing else.
+
+Tools:
+- {"tool": "tap", "index": <element index>}
+- {"tool": "type", "index": <element index>, "text": "<text>"}
+- {"tool": "scroll", "direction": "up" | "down"}
+- {"tool": "back"}
+- {"tool": "done", "summary": "<what was achieved>"}
+
+Rules: act only on elements of the current screen; if the task is already complete, call done.<|im_end|>
+<|im_start|>user
+Task: turn on Bluetooth.
+
+Screen (app: Settings, page: Connections):
+[0] header "Connections"
+[1] button "Navigate up" tappable
+[2] row "Wi-Fi" "HomeNetwork-5G" tappable
+[3] switch "Wi-Fi" on tappable
+[4] row "Bluetooth" "Off" tappable
+[5] switch "Bluetooth" off tappable
+[6] row "NFC and contactless payments" tappable
+[7] row "Flight mode" tappable
+[8] switch "Flight mode" off tappable
+[9] row "Mobile hotspot and tethering" tappable
+[10] row "Data usage" tappable
+[11] row "More connection settings" tappable<|im_end|>
+<|im_start|>assistant

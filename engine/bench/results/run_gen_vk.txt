@@ -1,0 +1,44 @@
+# gen_check.py encode -> layer_vk gen /data/local/tmp/q8real <ids> <max new> <out> (real weights, 8-bit), prompts/ files
+## before the argmax fix (argmax read the mapped GPU buffer element by element):
+GPU: Mali-G720-Immortalis MC12 | Qwen2.5-3B, 128 tokens per step, fp16
+real weights (8-bit) loaded in 1.6 s; MemAvailable 9338 -> 6204 MB; prompt 37 tokens, up to 128 new
+prompt: 37 tokens in 0.68 s GPU, 0.79 s wall (embeddings included)
+generated 128 tokens: 46082 323 17220 26299 525 2176 20739 14310 1483 311 4564 7611 11 714 807 8683 2155 9895 323 614 2155 21283 323 24722 13 21149 315 17220 26299 438 264 2409 11 1787 2070 1380 498 646 1486 22174 448 697 4780 13 1084 594 2244 369 20913 5248 7611 916 264 3460 3082 11 1075 304 264 2114 476 5163 11 323 432 594 4937 11 10693 498 311 4269 6803 476 1486 2860 3868 2041 21454 13 23843 11 389 279 1008 1424 11 374 803 1075 264 2805 30508 1809 315 2287 1948 1378 4780 13 1084 594 4727 369 20913 2613 7611 1075 697 4540 311 264 18601 476 264 13625 11 476 369 47713 697 43001 311 697 4540 13 23843 374
+per token, medians: embedding + rotary 0.11 ms, recording 0.51 ms, submit-to-fence 93.9 ms, argmax 25.77 ms
+one-token steps: 127; GPU per token median 89.7 ms (88.3-95.8), wall median 120.3 ms (embedding, recording, argmax included) -> 8.3 tokens/s; all steps 15.20 s wall
+GPU: Mali-G720-Immortalis MC12 | Qwen2.5-3B, 128 tokens per step, fp16
+real weights (8-bit) loaded in 1.2 s; MemAvailable 9384 -> 6222 MB; prompt 341 tokens, up to 64 new
+prompt: 341 tokens in 2.13 s GPU, 2.28 s wall (embeddings included)
+generated 13 tokens: 4913 14172 788 330 30047 497 330 1252 788 220 19 92 151645
+per token, medians: embedding + rotary 0.11 ms, recording 0.53 ms, submit-to-fence 96.5 ms, argmax 26.01 ms
+one-token steps: 12; GPU per token median 91.9 ms (91.4-105.1), wall median 123.0 ms (embedding, recording, argmax included) -> 8.1 tokens/s; all steps 1.58 s wall
+
+## after (logits copied out with memcpy first); identical tokens (cmp):
+GPU: Mali-G720-Immortalis MC12 | Qwen2.5-3B, 128 tokens per step, fp16
+real weights (8-bit) loaded in 1.4 s; MemAvailable 9380 -> 6226 MB; prompt 37 tokens, up to 128 new
+prompt: 37 tokens in 0.71 s GPU, 0.82 s wall (embeddings included)
+memory types (property flags; 0x8 = HOST_CACHED): 0:0x7 1:0xb 2:0x11 3:0x21
+generated 128 tokens: 46082 323 17220 26299 525 2176 20739 14310 1483 311 4564 7611 11 714 807 8683 2155 9895 323 614 2155 21283 323 24722 13 21149 315 17220 26299 438 264 2409 11 1787 2070 1380 498 646 1486 22174 448 697 4780 13 1084 594 2244 369 20913 5248 7611 916 264 3460 3082 11 1075 304 264 2114 476 5163 11 323 432 594 4937 11 10693 498 311 4269 6803 476 1486 2860 3868 2041 21454 13 23843 11 389 279 1008 1424 11 374 803 1075 264 2805 30508 1809 315 2287 1948 1378 4780 13 1084 594 4727 369 20913 2613 7611 1075 697 4540 311 264 18601 476 264 13625 11 476 369 47713 697 43001 311 697 4540 13 23843 374
+per token, medians: embedding + rotary 0.64 ms, recording 2.66 ms, submit-to-fence 90.8 ms, copying the logits out 0.42 ms, argmax on the copy 6.36 ms
+one-token steps: 127; GPU per token median 89.2 ms (88.2-95.1), wall median 100.9 ms (embedding, recording, argmax included) -> 9.9 tokens/s; all steps 12.85 s wall
+GPU: Mali-G720-Immortalis MC12 | Qwen2.5-3B, 128 tokens per step, fp16
+real weights (8-bit) loaded in 1.4 s; MemAvailable 9385 -> 6243 MB; prompt 341 tokens, up to 64 new
+prompt: 341 tokens in 2.13 s GPU, 2.28 s wall (embeddings included)
+memory types (property flags; 0x8 = HOST_CACHED): 0:0x7 1:0xb 2:0x11 3:0x21
+generated 13 tokens: 4913 14172 788 330 30047 497 330 1252 788 220 19 92 151645
+per token, medians: embedding + rotary 0.17 ms, recording 1.06 ms, submit-to-fence 93.1 ms, copying the logits out 0.24 ms, argmax on the copy 1.97 ms
+one-token steps: 12; GPU per token median 91.5 ms (90.7-105.1), wall median 98.5 ms (embedding, recording, argmax included) -> 10.2 tokens/s; all steps 1.27 s wall
+
+## gen_check.py check, chat_bluetooth (float model over prompt + generated tokens):
+engine output (128 tokens):
+Bluetooth and Wi-Fi are both wireless technologies used to connect devices, but they serve different purposes and have different ranges and speeds. Think of Wi-Fi as a big, open field where you can play soccer with your friends. It's great for connecting multiple devices over a large area, like in a home or office, and it's fast, allowing you to stream videos or play online games without lag. Bluetooth, on the other hand, is more like a short-range game of catch between two friends. It's perfect for connecting small devices like your phone to a speaker or a keyboard, or for pairing your headphones to your phone. Bluetooth is
+
+float model's top-1 == engine's token at 127 of 128 generated positions; first difference at position 115
+  position 115: engine ' keyboard', float ' headset', float logit gap 0.000
+
+## gen_check.py check, agent_wifi:
+engine output (13 tokens):
+{"tool": "tap", "index": 4}<|im_end|>
+
+float model's top-1 == engine's token at 12 of 13 generated positions; first difference at position 12
+  position 12: engine '', float ' {"', float logit gap 0.051

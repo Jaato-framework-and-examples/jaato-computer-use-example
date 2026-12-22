@@ -47,6 +47,7 @@ spv softmax softmax_t -DT_OUT
 spv gemm_reg gemm_reg_8x4_mf_f32 -DTM=8 -DTN=4 -DBK=32 -DM_FAST -DOUT_F32
 spv reduce_splitk reduce_splitk_t -DOUT_T
 spv swiglu_t swiglu_t
+spv attn_decode attn_decode
 spv add add
 spv gemm_reg_flat gemm_reg_flat_once -DBK=32 -DLOADS_ONCE
 spv gemm_sh gemm_sh_32x64_4x4 -DBM=32 -DBN=64 -DTM=4 -DTN=4 -DBK=32

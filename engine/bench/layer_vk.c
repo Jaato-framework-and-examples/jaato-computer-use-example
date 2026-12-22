@@ -28,6 +28,7 @@
 // Run: adb shell /data/local/tmp/layer_vk [runs] [cache lengths ...] [softmax-diag] [q8]   (e.g. 10 0 3072)
 //      adb shell /data/local/tmp/layer_vk model <chunks> <repeats> [q8]                (e.g. model 25 3)
 //      adb shell /data/local/tmp/layer_vk real <dir> <logits out>   (real weights from export_q8.py)
+//      adb shell /data/local/tmp/layer_vk gen <dir> <prompt ids> <max new> <ids out>   (greedy generation)
 //      adb shell /data/local/tmp/layer_vk decode fp16|q8|q4 [runs]   (one token's weight reads, M = 1)
 // softmax-diag also times the softmax pass alone and diagnostic builds of it
 // (reads only; transposed output, and its writes alone) on each configuration's scores.
@@ -216,7 +217,7 @@ static Scratch make_scratch(int TC) {
 }
 
 typedef struct {
-  VkPipeline rms, rms_add, split, reduce, gemm, qkv, scores, sm_stats, sm_tp, reduce_t, swiglu, add, split_q8, gemm_q8;
+  VkPipeline rms, rms_add, split, reduce, gemm, qkv, scores, sm_stats, sm_tp, reduce_t, swiglu, add, split_q8, gemm_q8, gemv_q8, attn1;
 } Pipes;
 static Pipes P_;
 
@@ -298,15 +299,17 @@ static void record(VkCommandBuffer cb, const Pass *p, int np, VkQueryPool qp, in
   }
 }
 
-static void rotary(Scratch *s, int C) {  // tables for positions C .. C+MT-1
-  h16 *cs = s->cs.map, *sn = s->sn.map;
-  for (int m = 0; m < MT; m++)
+// Rotary tables for `rows` positions from C.
+static void rotary_rows(Buf *cbuf, Buf *sbuf, int C, int rows) {
+  h16 *cs = cbuf->map, *sn = sbuf->map;
+  for (int m = 0; m < rows; m++)
     for (int i = 0; i < HD; i++) {
       double a = (C + m) * pow(THETA, -(double)(2 * (i % (HD / 2))) / HD);
       cs[m * HD + i] = (h16)cos(a);
       sn[m * HD + i] = (h16)sin(a);
     }
 }
+static void rotary(Scratch *s, int C) { rotary_rows(&s->cs, &s->sn, C, MT); }  // positions C .. C+MT-1
 
 typedef struct {
   VkPhysicalDeviceProperties props;
@@ -394,37 +397,34 @@ static int run_model(Ctx *c, int chunks, int repeats) {
   return 0;
 }
 
-// ---- real mode: the real Qwen2.5-3B weights (export_q8.py), 8-bit, over one text ----
-// Reads the text's token embeddings in 128-token chunks through the 36 layers,
-// then the final RMSNorm and the lm_head (8-bit, tied embedding) for every
-// token, and writes the logits (fp16 [n][VOCAB]) for q_eval.py to compare with
-// the float model. A last partial chunk is padded with zero rows after the text,
-// which causal attention keeps out of the text's own positions.
+// ---- real weights (export_q8.py), 8-bit ----
+// real: reads a text's token embeddings (emb.bin) in 128-token chunks through
+// the 36 layers, then the final RMSNorm and the lm_head for every token, and
+// writes the logits (fp16 [n][VOCAB]) for q_eval.py to compare with the float
+// model.
+// gen: generates greedily from a prompt of token ids. Embeddings come from the
+// 8-bit lm_head (the tied embedding table, already on the device). The prompt
+// is read in 128-token chunks; then each new token takes one submission: per
+// layer RMSNorm, q/k/v (8-bit matrix-vector), bias + rotary + cache append,
+// attention over the cache (attn_decode.comp), o, residual + RMSNorm, gate, up,
+// SwiGLU, down, residual; then the final RMSNorm and the lm_head; the argmax is
+// taken on the CPU.
+// A last partial prompt chunk is padded with zero rows after the text: causal
+// attention keeps them out of the text's positions, and generation overwrites
+// their cache entries before reading them.
 static void read_into(FILE *f, Buf *b, size_t size, const char *what) {
   *b = make_buf(size);
   if (fread(b->map, 1, size, f) != size) { printf("short read: %s\n", what); exit(1); }
 }
-static int run_real(Ctx *c, const char *dir, const char *out_path) {
-  const int M = MT;
-  Q8 = 1;
+typedef struct { LayerW w[LAYERS]; Buf kc[LAYERS], vc[LAYERS], gn, lmq, lms; } Model;
+static void load_real(Model *md, const char *dir, int TC) {
   char path[512];
-  snprintf(path, sizeof path, "%s/emb.bin", dir);
-  FILE *f = fopen(path, "rb");
-  if (!f) { printf("cannot open %s\n", path); return 1; }
-  int32_t n;
-  if (fread(&n, 4, 1, f) != 1) { printf("short read: token count\n"); return 1; }
-  h16 *emb = malloc(sizeof(h16) * (size_t)n * D);
-  if (fread(emb, sizeof(h16) * D, n, f) != (size_t)n) { printf("short read: embeddings\n"); return 1; }
-  fclose(f);
-  const int chunks = (n + M - 1) / M, TC = chunks * M;
-  long mem0 = mem_available_mb();
-  double t0 = now_ms();
-  LayerW w[LAYERS];
-  Buf kc[LAYERS], vc[LAYERS];
+  FILE *f;
+  Q8 = 1;
   for (int l = 0; l < LAYERS; l++) {
     snprintf(path, sizeof path, "%s/L%d.bin", dir, l);
-    if (!(f = fopen(path, "rb"))) { printf("cannot open %s\n", path); return 1; }
-    LayerW *x = &w[l];
+    if (!(f = fopen(path, "rb"))) { printf("cannot open %s\n", path); exit(1); }
+    LayerW *x = &md->w[l];
     memset(x, 0, sizeof *x);
     read_into(f, &x->wqkv, (size_t)D * NQKV, "qkv");
     read_into(f, &x->sqkv, sizeof(h16) * (D / 32) * NQKV, "qkv scales");
@@ -440,52 +440,78 @@ static int run_real(Ctx *c, const char *dir, const char *out_path) {
     read_into(f, &x->g1, sizeof(h16) * D, "input norm");
     read_into(f, &x->g2, sizeof(h16) * D, "post-attention norm");
     fclose(f);
-    kc[l] = make_buf(sizeof(h16) * NKV * HD * TC);
-    vc[l] = make_buf(sizeof(h16) * NKV * TC * HD);
+    md->kc[l] = make_buf(sizeof(h16) * NKV * HD * TC);
+    md->vc[l] = make_buf(sizeof(h16) * NKV * TC * HD);
   }
-  Buf gn, lmq, lms;
   snprintf(path, sizeof path, "%s/head.bin", dir);
-  if (!(f = fopen(path, "rb"))) { printf("cannot open %s\n", path); return 1; }
-  read_into(f, &gn, sizeof(h16) * D, "final norm");
-  read_into(f, &lmq, (size_t)D * VOCAB, "lm_head");
-  read_into(f, &lms, sizeof(h16) * (D / 32) * VOCAB, "lm_head scales");
+  if (!(f = fopen(path, "rb"))) { printf("cannot open %s\n", path); exit(1); }
+  read_into(f, &md->gn, sizeof(h16) * D, "final norm");
+  read_into(f, &md->lmq, (size_t)D * VOCAB, "lm_head");
+  read_into(f, &md->lms, sizeof(h16) * (D / 32) * VOCAB, "lm_head scales");
   fclose(f);
+}
+
+// Prompt passes: 36 layers xa -> ... -> xa, then final norm and lm_head for 128 rows into lg.
+#define NPT (NPASS * LAYERS + 2)
+static void prompt_passes(Pass *pass, Model *md, Scratch *s, Buf *xa, Buf *xb, Buf *lg) {
+  for (int l = 0; l < LAYERS; l++)
+    layer_passes(pass + l * NPASS, &md->w[l], s, l % 2 ? xb : xa, l % 2 ? xa : xb, &md->kc[l], &md->vc[l]);
+  pass[NPT - 2] = (Pass){"final rmsnorm", P_.rms, set_of(3, xa, &md->gn, &s->xnT), MT, 1, 1, {MT}};
+  pass[NPT - 1] = (Pass){"lm_head", P_.gemm_q8, set_of(4, &s->xnT, &md->lmq, lg, &md->lms), G((MT / 8) * (VOCAB / 4)), 1, 1,
+                         {MT, VOCAB, D, 1, VOCAB, D * VOCAB}};
+}
+// One prompt chunk at cache position C (rows valid rows already in xa); returns GPU ms (layers in *tl).
+static double prompt_chunk(Ctx *c, Pass *pass, Scratch *s, int C, int TC, double *tl) {
+  for (int l = 0; l < LAYERS; l++) pass_sizes(pass + l * NPASS, C, TC);
+  rotary(s, C);
+  VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL};
+  CHECK(vkBeginCommandBuffer(c->cb, &bi));
+  vkCmdResetQueryPool(c->cb, c->qp, 0, 3);
+  vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c->qp, 0);
+  record(c->cb, pass, NPT - 2, c->qp, NPT - 2);  // timestamp 1: after the 36 layers
+  record(c->cb, pass + NPT - 2, 2, c->qp, 3);    // no timestamps of their own
+  vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, c->qp, 2);
+  CHECK(vkEndCommandBuffer(c->cb));
+  submit_wait(c);
+  uint64_t ts[3];
+  CHECK(vkGetQueryPoolResults(dev, c->qp, 0, 3, sizeof ts, ts, sizeof(uint64_t),
+                              VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+  double tsp = c->props.limits.timestampPeriod;
+  *tl = (ts[1] - ts[0]) * tsp / 1e6;
+  return (ts[2] - ts[0]) * tsp / 1e6;
+}
+
+static int run_real(Ctx *c, const char *dir, const char *out_path) {
+  const int M = MT;
+  char path[512];
+  snprintf(path, sizeof path, "%s/emb.bin", dir);
+  FILE *f = fopen(path, "rb");
+  if (!f) { printf("cannot open %s\n", path); return 1; }
+  int32_t n;
+  if (fread(&n, 4, 1, f) != 1) { printf("short read: token count\n"); return 1; }
+  h16 *emb = malloc(sizeof(h16) * (size_t)n * D);
+  if (fread(emb, sizeof(h16) * D, n, f) != (size_t)n) { printf("short read: embeddings\n"); return 1; }
+  fclose(f);
+  const int chunks = (n + M - 1) / M, TC = chunks * M;
+  long mem0 = mem_available_mb();
+  double t0 = now_ms();
+  static Model md;
+  load_real(&md, dir, TC);
   printf("real weights (8-bit) loaded in %.1f s; MemAvailable %ld -> %ld MB; %d tokens = %d chunks\n",
          (now_ms() - t0) / 1e3, mem0, mem_available_mb(), n, chunks);
-
   Scratch s = make_scratch(TC);
   Buf xa = make_buf(sizeof(h16) * M * D), xb = make_buf(sizeof(h16) * M * D), lg = make_buf(sizeof(h16) * M * VOCAB);
-  const int NPT = NPASS * LAYERS + 2;
   Pass *pass = malloc(sizeof(Pass) * NPT);
-  for (int l = 0; l < LAYERS; l++)
-    layer_passes(pass + l * NPASS, &w[l], &s, l % 2 ? &xb : &xa, l % 2 ? &xa : &xb, &kc[l], &vc[l]);
-  // 36 layers end in xa: final norm, then the lm_head for all 128 rows
-  pass[NPT - 2] = (Pass){"final rmsnorm", P_.rms, set_of(3, &xa, &gn, &s.xnT), M, 1, 1, {M}};
-  pass[NPT - 1] = (Pass){"lm_head", P_.gemm_q8, set_of(4, &s.xnT, &lmq, &lg, &lms), G((M / 8) * (VOCAB / 4)), 1, 1,
-                         {M, VOCAB, D, 1, VOCAB, D * VOCAB}};
+  prompt_passes(pass, &md, &s, &xa, &xb, &lg);
   FILE *out = fopen(out_path, "wb");
   if (!out) { printf("cannot write %s\n", out_path); return 1; }
-  double tsp = c->props.limits.timestampPeriod, total = 0;
+  double total = 0;
   int bad = 0;
   for (int ch = 0; ch < chunks; ch++) {
     int C = ch * M, rows = n - C < M ? n - C : M;
-    for (int l = 0; l < LAYERS; l++) pass_sizes(pass + l * NPASS, C, TC);
-    rotary(&s, C);
     memset(xa.map, 0, xa.size);
     memcpy(xa.map, emb + (size_t)C * D, sizeof(h16) * rows * D);
-    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL};
-    CHECK(vkBeginCommandBuffer(c->cb, &bi));
-    vkCmdResetQueryPool(c->cb, c->qp, 0, 3);
-    vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c->qp, 0);
-    record(c->cb, pass, NPT - 2, c->qp, NPT - 2);          // timestamp 1: after the 36 layers
-    record(c->cb, pass + NPT - 2, 2, c->qp, 3);            // no timestamps of their own
-    vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, c->qp, 2);
-    CHECK(vkEndCommandBuffer(c->cb));
-    submit_wait(c);
-    uint64_t ts[3];
-    CHECK(vkGetQueryPoolResults(dev, c->qp, 0, 3, sizeof ts, ts, sizeof(uint64_t),
-                                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
-    double tl = (ts[1] - ts[0]) * tsp / 1e6, tt = (ts[2] - ts[0]) * tsp / 1e6;
+    double tl, tt = prompt_chunk(c, pass, &s, C, TC, &tl);
     total += tt;
     for (size_t i = 0; i < (size_t)rows * VOCAB; i++) bad += !isfinite((float)((h16 *)lg.map)[i]);
     fwrite(lg.map, sizeof(h16) * VOCAB, rows, out);
@@ -493,6 +519,155 @@ static int run_real(Ctx *c, const char *dir, const char *out_path) {
   }
   fclose(out);
   printf("%d tokens in %.2f s GPU; logits written to %s; %d non-finite logits\n", n, total / 1e3, out_path, bad);
+  return 0;
+}
+
+// Embedding of token id from the 8-bit lm_head (Wq[D][VOCAB], Sc[D/32][VOCAB]).
+static void embed(const Model *md, int id, h16 *dst) {
+  const int8_t *q = md->lmq.map;
+  const h16 *sc = md->lms.map;
+  for (int d = 0; d < D; d++) dst[d] = (h16)((float)q[(size_t)d * VOCAB + id] * (float)sc[(size_t)(d / 32) * VOCAB + id]);
+}
+static int argmax16(const h16 *v, int n) {
+  int best = 0;
+  for (int i = 1; i < n; i++)
+    if ((float)v[i] > (float)v[best]) best = i;
+  return best;
+}
+
+#define NGP 11  // generation passes per layer
+#define GV(n) (uint32_t)(((n) / 4 + 31) / 32)  // gemv_q8 32x8: 4 outputs per invocation, 32 per workgroup
+static int run_gen(Ctx *c, const char *dir, const char *ids_path, int max_new, const char *out_path) {
+  FILE *f = fopen(ids_path, "rb");
+  if (!f) { printf("cannot open %s\n", ids_path); return 1; }
+  int32_t n;
+  if (fread(&n, 4, 1, f) != 1) { printf("short read: token count\n"); return 1; }
+  int32_t *ids = malloc(sizeof(int32_t) * (n + max_new));
+  if (fread(ids, 4, n, f) != (size_t)n) { printf("short read: ids\n"); return 1; }
+  fclose(f);
+  const int M = MT, chunks = (n + M - 1) / M, TC = ((n + max_new + M - 1) / M) * M;
+  if (TC > 7168) { printf("cache capacity %d over attn_decode.comp's TMAX 7168\n", TC); return 1; }
+  long mem0 = mem_available_mb();
+  double t0 = now_ms();
+  static Model md;
+  load_real(&md, dir, TC);
+  printf("real weights (8-bit) loaded in %.1f s; MemAvailable %ld -> %ld MB; prompt %d tokens, up to %d new\n",
+         (now_ms() - t0) / 1e3, mem0, mem_available_mb(), n, max_new);
+
+  // prompt
+  Scratch s = make_scratch(TC);
+  Buf xa = make_buf(sizeof(h16) * M * D), xb = make_buf(sizeof(h16) * M * D), lg = make_buf(sizeof(h16) * M * VOCAB);
+  Pass *pass = malloc(sizeof(Pass) * NPT);
+  prompt_passes(pass, &md, &s, &xa, &xb, &lg);
+  double tp = 0, wp0 = now_ms();
+  int next = 0;
+  for (int ch = 0; ch < chunks; ch++) {
+    int C = ch * M, rows = n - C < M ? n - C : M;
+    memset(xa.map, 0, xa.size);
+    for (int r = 0; r < rows; r++) embed(&md, ids[C + r], (h16 *)xa.map + (size_t)r * D);
+    double tl;
+    tp += prompt_chunk(c, pass, &s, C, TC, &tl);
+    if (ch == chunks - 1) next = argmax16((h16 *)lg.map + (size_t)(rows - 1) * VOCAB, VOCAB);
+  }
+  printf("prompt: %d tokens in %.2f s GPU, %.2f s wall (embeddings included)\n", n, tp / 1e3, (now_ms() - wp0) / 1e3);
+
+  // generation passes, one token: x (xa) -> 36 layers -> xa -> final norm -> lm_head -> logits
+  Buf gx = make_buf(sizeof(h16) * D), gy = make_buf(sizeof(h16) * D), xn = make_buf(sizeof(h16) * D),
+      qkv = make_buf(sizeof(h16) * NQKV), qt = make_buf(sizeof(h16) * NH * HD), att = make_buf(sizeof(h16) * D),
+      o = make_buf(sizeof(h16) * D), hn = make_buf(sizeof(h16) * D), h = make_buf(sizeof(h16) * D),
+      gt = make_buf(sizeof(h16) * FF), up = make_buf(sizeof(h16) * FF), mm = make_buf(sizeof(h16) * FF),
+      dn = make_buf(sizeof(h16) * D), logits = make_buf(sizeof(h16) * VOCAB), cs = make_buf(sizeof(h16) * HD),
+      sn = make_buf(sizeof(h16) * HD);
+  const int NG = NGP * LAYERS + 2;
+  Pass *gp = malloc(sizeof(Pass) * NG);
+  for (int l = 0; l < LAYERS; l++) {
+    LayerW *w = &md.w[l];
+    Buf *x = l % 2 ? &gy : &gx, *y = l % 2 ? &gx : &gy;
+    Pass q[NGP] = {
+        {"rmsnorm", P_.rms, set_of(3, x, &w->g1, &xn), 1, 1, 1, {1}},
+        {"qkv", P_.gemv_q8, set_of(4, &xn, &w->wqkv, &qkv, &w->sqkv), GV(NQKV), 1, 1, {1, NQKV, D, 1, NQKV, 0}},
+        {"bias + rotary + cache", P_.qkv, set_of(7, &qkv, &w->bqkv, &cs, &sn, &qt, &md.kc[l], &md.vc[l]), 20, 1, 1, {1}},
+        {"attention", P_.attn1, set_of(4, &qt, &md.kc[l], &md.vc[l], &att), NH, 1, 1, {1}},
+        {"o", P_.gemv_q8, set_of(4, &att, &w->wo, &o, &w->so), GV(D), 1, 1, {1, D, D, 1, D, 0}},
+        {"residual + rmsnorm", P_.rms_add, set_of(5, x, &w->g2, &hn, &o, &h), 1, 1, 1, {1}},
+        {"gate", P_.gemv_q8, set_of(4, &hn, &w->wg, &gt, &w->sg), GV(FF), 1, 1, {1, FF, D, 1, FF, 0}},
+        {"up", P_.gemv_q8, set_of(4, &hn, &w->wu, &up, &w->su), GV(FF), 1, 1, {1, FF, D, 1, FF, 0}},
+        {"swiglu", P_.swiglu, set_of(3, &gt, &mm, &up), G(FF), 1, 1, {1}},
+        {"down", P_.gemv_q8, set_of(4, &mm, &w->wd, &dn, &w->sd), GV(D), 1, 1, {1, D, FF, 1, D, 0}},
+        {"residual", P_.add, set_of(3, &h, &dn, y), G(D / 4), 1, 1, {1}},
+    };
+    memcpy(gp + l * NGP, q, sizeof q);
+  }
+  gp[NG - 2] = (Pass){"final rmsnorm", P_.rms, set_of(3, &gx, &md.gn, &xn), 1, 1, 1, {1}};
+  gp[NG - 1] = (Pass){"lm_head", P_.gemv_q8, set_of(4, &xn, &md.lmq, &logits, &md.lms), GV(VOCAB), 1, 1,
+                      {1, VOCAB, D, 1, VOCAB, 0}};
+  double tsp = c->props.limits.timestampPeriod, gpu[4096], wall[4096], t_emb[4096], t_rec[4096], t_sub[4096], t_arg[4096], t_cpy[4096];
+  h16 *lcopy = malloc(sizeof(h16) * VOCAB);
+  {
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+    printf("memory types (property flags; 0x8 = HOST_CACHED):");
+    for (uint32_t i = 0; i < mp.memoryTypeCount; i++) printf(" %u:0x%x", i, mp.memoryTypes[i].propertyFlags);
+    printf("\n");
+  }
+  int g = 0;
+  const double wg0 = now_ms();
+  while (g < max_new) {
+    ids[n + g] = next;
+    g++;
+    if (next == 151643 || next == 151645 || g == max_new) break;  // <|endoftext|>, <|im_end|>
+    double w0 = now_ms();
+    const int C = n + g - 1;  // position of the token being fed
+    embed(&md, next, gx.map);
+    rotary_rows(&cs, &sn, C, 1);
+    double w1 = now_ms();
+    for (int l = 0; l < LAYERS; l++) {  // cache position and length for this token
+      Pass *q = gp + l * NGP;
+      int pc[6] = {1, C, C + 1, 0, TC, 0};
+      memcpy(q[2].pc, pc, sizeof pc);
+      memcpy(q[3].pc, pc, sizeof pc);
+    }
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL};
+    CHECK(vkBeginCommandBuffer(c->cb, &bi));
+    vkCmdResetQueryPool(c->cb, c->qp, 0, 2);
+    vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c->qp, 0);
+    record(c->cb, gp, NG, c->qp, NG);
+    CHECK(vkEndCommandBuffer(c->cb));
+    double w2 = now_ms();
+    submit_wait(c);
+    double w3 = now_ms();
+    uint64_t ts[2];
+    CHECK(vkGetQueryPoolResults(dev, c->qp, 0, 2, sizeof ts, ts, sizeof(uint64_t),
+                                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+    memcpy(lcopy, logits.map, sizeof(h16) * VOCAB);  // read out of the mapped GPU buffer
+    double w35 = now_ms();
+    next = argmax16(lcopy, VOCAB);
+    double w4 = now_ms();
+    t_cpy[g - 1] = w35 - w3;
+    gpu[g - 1] = (ts[1] - ts[0]) * tsp / 1e6;
+    wall[g - 1] = w4 - w0;
+    t_emb[g - 1] = w1 - w0; t_rec[g - 1] = w2 - w1; t_sub[g - 1] = w3 - w2; t_arg[g - 1] = w4 - w3;
+  }
+  const double wall_all = now_ms() - wg0;
+  int steps = g - 1;  // one-token submissions (the first new token came from the prompt)
+  printf("generated %d tokens:", g);
+  for (int i = 0; i < g; i++) printf(" %d", ids[n + i]);
+  printf("\n");
+  if (steps > 0) {
+    double *all[7] = {gpu, wall, t_emb, t_rec, t_sub, t_arg, t_cpy};
+    for (int k = 0; k < 7; k++) qsort(all[k], steps, sizeof(double), cmp_d);
+    printf("per token, medians: embedding + rotary %.2f ms, recording %.2f ms, submit-to-fence %.1f ms, copying the"
+           " logits out %.2f ms, argmax on the copy %.2f ms\n",
+           t_emb[steps / 2], t_rec[steps / 2], t_sub[steps / 2], t_cpy[steps / 2], t_arg[steps / 2] - t_cpy[steps / 2]);
+    printf("one-token steps: %d; GPU per token median %.1f ms (%.1f-%.1f), wall median %.1f ms (embedding, recording,"
+           " argmax included) -> %.1f tokens/s; all steps %.2f s wall\n",
+           steps, gpu[steps / 2], gpu[0], gpu[steps - 1], wall[steps / 2], 1e3 / wall[steps / 2], wall_all / 1e3);
+  }
+  FILE *out = fopen(out_path, "wb");
+  if (!out) { printf("cannot write %s\n", out_path); return 1; }
+  fwrite(&g, 4, 1, out);
+  fwrite(ids + n, 4, g, out);
+  fclose(out);
   return 0;
 }
 
@@ -648,7 +823,7 @@ int main(int argc, char **argv) {
   VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 6 * sizeof(int)};
   VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &dsl, 1, &pcr};
   CHECK(vkCreatePipelineLayout(dev, &pli, NULL, &playout));
-  const uint32_t MAXSETS = NPASS * LAYERS + 64;
+  const uint32_t MAXSETS = 2 * NPASS * LAYERS + 64;  // prompt and generation passes
   VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, MAXSETS * NB};
   VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, MAXSETS, 1, &ps};
   CHECK(vkCreateDescriptorPool(dev, &dpi, NULL, &dpool));
@@ -666,7 +841,9 @@ int main(int argc, char **argv) {
                make_pipeline(playout, swiglu_t_spv, swiglu_t_spv_len),
                make_pipeline(playout, add_spv, add_spv_len),
                make_pipeline(playout, gemm_splitk_8x4_q8_spv, gemm_splitk_8x4_q8_spv_len),
-               make_pipeline(playout, gemm_reg_8x4_mf_q8_spv, gemm_reg_8x4_mf_q8_spv_len)};
+               make_pipeline(playout, gemm_reg_8x4_mf_q8_spv, gemm_reg_8x4_mf_q8_spv_len),
+               make_pipeline(playout, gemv_q8_32x8_spv, gemv_q8_32x8_spv_len),
+               make_pipeline(playout, attn_decode_spv, attn_decode_spv_len)};
 
   VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL,
                                  VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, qfam};
@@ -688,6 +865,10 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "real")) {
     if (argc < 4) { printf("usage: layer_vk real <weights dir> <logits out>\n"); return 1; }
     return run_real(&c, argv[2], argv[3]);
+  }
+  if (argc > 1 && !strcmp(argv[1], "gen")) {
+    if (argc < 6) { printf("usage: layer_vk gen <weights dir> <prompt ids> <max new tokens> <ids out>\n"); return 1; }
+    return run_gen(&c, argv[2], argv[3], atoi(argv[4]), argv[5]);
   }
   if (argc > 2 && !strcmp(argv[1], "decode")) {
     int bits = !strcmp(argv[2], "fp16") ? 16 : !strcmp(argv[2], "q8") ? 8 : !strcmp(argv[2], "q4") ? 4 : 0;

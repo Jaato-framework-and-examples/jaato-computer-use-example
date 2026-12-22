@@ -17,7 +17,8 @@ through all 36 layers in about 20 s and generates 7.5-8 tokens/s from the same
 fp16 weights (projections only). One 8-bit copy of the weights (3.28 GB)
 serves both at the same prompt speed and 11.6 tokens/s (section 12), and
 with the real weights it matches the float model: KL 0.0004, top-1 99.0%,
-perplexity unchanged (section 13).
+perplexity unchanged (section 13), and it generates text on the tablet at about
+10 tokens/s with the same tokens as the float model (section 14).
 See [Where this leaves the design](#where-this-leaves-the-design).
 
 ## Contents
@@ -27,12 +28,13 @@ See [Where this leaves the design](#where-this-leaves-the-design).
 | `nnapi_probe.c` | Lists the NNAPI devices a native binary can use; times one FULLY_CONNECTED (2048 -> 11008) on each, int8 and fp16, checked against a CPU reference |
 | `layer_nnapi.c` | One whole Qwen2.5-3B layer as a single NNAPI graph, with modes for every experiment below (`ablation`, `interleave`, `overhead`, `fp16`, `fp16check`, `pipeline`, `swaptest`) |
 | `attn_nnapi.c` | Attention alone (128 queries over 3200 keys), in variants that isolate each step |
-| `layer_vk.c`, `shaders/` | Qwen2.5-3B on the GPU (Vulkan, fp16): one layer timed per pass and checked against the same reference as `layer_nnapi.c`; or all 36 layers over a whole prompt (`model` mode); or one generated token's weight reads in fp16, q8 or q4 (`decode` mode); `q8` makes the layer and model modes read 8-bit projection weights; `real` runs the real weights over a text and writes its logits |
+| `layer_vk.c`, `shaders/` | Qwen2.5-3B on the GPU (Vulkan, fp16): one layer timed per pass and checked against the same reference as `layer_nnapi.c`; or all 36 layers over a whole prompt (`model` mode); or one generated token's weight reads in fp16, q8 or q4 (`decode` mode); `q8` makes the layer and model modes read 8-bit projection weights; `real` runs the real weights over a text and writes its logits; `gen` generates text greedily from a prompt |
 | `qwen_ref.h`, `vk_util.h` | Shared by the above: test weights and float reference layer; Vulkan setup |
 | `vk_probe.c`, `shaders/` | GPU (Mali-G720) through Vulkan compute: peak fp16 arithmetic, peak read bandwidth, and fp16 matrix-multiply kernels at the same shape as `nnapi_probe.c` |
 | `gemv_q4.c` | CPU generation kernel: 4-bit weights x int8 activations with ARM `sdot`, OpenMP; plus a memory-bandwidth test |
 | `q_eval.py` | Runs the **real** Qwen2.5-3B weights through a numpy model one layer at a time, simulating each quantization scheme where the engine would quantize, and compares predictions with the float model; also compares logits computed on the tablet (`ENGINE_LOGITS`) |
 | `export_q8.py` | Writes the real weights in the GPU engine's 8-bit format, plus one text's token embeddings, for `layer_vk real` |
+| `gen_check.py`, `prompts/` | Token ids of a prompt for `layer_vk gen`, and a check of the generated tokens against the float model; two test prompts (an agent step on a made-up Settings screen, and a chat question) |
 | `build.sh` | Cross-compiles the benchmarks and the shaders (`ANDROID_NDK=... ./build.sh`; needs `xxd`) |
 | `results/` | Raw output of every run quoted below |
 
@@ -451,12 +453,47 @@ On the README text, S8 measured KL 0.0006, 98.2%, perplexity 34.82 against
 - No non-finite logit. Not tested: a tokenizer and embedding table on the
   tablet (the embeddings came from the PC), and generation with real weights.
 
+### 14. Generating text on the tablet: about 10 tokens/s, same tokens as the float model (`results/run_gen_vk.txt`)
+
+`layer_vk gen` takes a prompt as token ids (`gen_check.py encode`; the
+prompt files carry Qwen's chat template), reads it in 128-token chunks, then
+generates greedily, one submission per token: per layer RMSNorm, q/k/v,
+bias + rotary + cache append, attention over the cache
+(`shaders/attn_decode.comp`, one workgroup per query head), o, residual +
+RMSNorm, gate, up, SwiGLU, down, residual; then the final RMSNorm and the
+lm_head, all 8-bit matrix-vector (`gemv_q.comp`). Token embeddings are read
+from the 8-bit lm_head (the tied table), so the tablet holds one 3.28 GB copy
+of the weights. `gen_check.py check` runs the float model on the PC over
+prompt + generated tokens and compares each generated token with its top-1.
+
+| Prompt | Output on the tablet | Same top-1 as the float model |
+|---|---|---|
+| agent step: system prompt with tools, task "turn on Bluetooth", a made-up Settings screen (341 tokens) | `{"tool": "tap", "index": 4}<|im_end|>` (taps the Bluetooth row) | 12 of 13; the stop token was a near-tie (float logit gap 0.051) |
+| chat: explain Bluetooth vs Wi-Fi in one paragraph (37 tokens) | 128 tokens of fluent text | 127 of 128; the one difference ("keyboard" vs "headset") is a tie (gap 0.000) |
+
+| Per generated token (medians) | |
+|---|---|
+| GPU, 36 layers + lm_head + attention | 88-92 ms (projection reads alone: 86 ms, section 11) |
+| wall, with embedding, recording and argmax | 98.5-101 ms -> **9.9-10.2 tokens/s** |
+| prompt | 341 tokens in 2.13 s GPU; 37 tokens in 0.71 s |
+
+- **The argmax first cost 26 ms per token**; wall time was 120-123 ms (8.1-8.3
+  tokens/s). Cause, measured: the buffers are in memory type 0 (flags 0x7:
+  device-local, host-visible, coherent, *not* host-cached; type 1, 0xb, is the
+  cached one), and the argmax read the 152k logits from it one element at a
+  time. Copying them out with `memcpy` takes 0.24-0.42 ms and the argmax on the
+  copy 2-6 ms. The tokens are identical before and after.
+- The CPU parts vary between runs (argmax 2.0-6.4 ms, recording 0.5-2.7 ms); I
+  don't have evidence yet of why.
+- Tokenization runs on the PC (ids in, ids out); a tokenizer on the tablet is
+  not done.
+
 ## Where this leaves the design
 
 | Part | Measured choice |
 |---|---|
 | Reading the prompt | NPU via NNAPI: fp16, RMSNorm on x/64, folded 1/sqrt(d), shared memory. About 130-200 tok/s, near-lossless. **Only about 14 of 36 layers fit.** |
-| Generating | CPU 4-bit kernel: about 22 tok/s (projections), moderate quality loss, but needs its own weight copy. GPU (section 11): fp16 7.5-8 tok/s on the prompt path's weights; q8 11.6; q4 14.9 |
+| Generating | CPU 4-bit kernel: about 22 tok/s (projections), moderate quality loss, but needs its own weight copy. GPU (section 11): fp16 7.5-8 tok/s on the prompt path's weights; q8 11.6; q4 14.9. **Real generation on the GPU, 8-bit, whole step: 9.9-10.2 tok/s (section 14)** |
 
 Open options for the layers that do not fit:
 
