@@ -59,3 +59,9 @@ adb logcat -s TabletEngine                            # page console lines
 - **16 KB pages**: Android 17 warned that `libtabletengine.so` was not 16 KB
   aligned (NDK 27 links for 4 KB); linked with `-Wl,-z,max-page-size=16384`
   its LOAD segments are 0x4000-aligned and the warning is gone.
+- **Edge to edge** (targetSdk 35): the page started under the status and title
+  bars, hiding the first log lines. A WebView ignores its own padding, so the
+  app pads a container by the system-bar insets, and has no title bar.
+- `am start -S` right after `adb install -r` can deliver the intent to the
+  still-running old activity ("intent has been delivered to currently running
+  top-most instance") instead of restarting it: `am force-stop` first.

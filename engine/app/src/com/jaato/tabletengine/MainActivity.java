@@ -15,6 +15,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.graphics.Insets;
 import android.view.WindowInsets;
+import android.widget.FrameLayout;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -80,13 +81,16 @@ public class MainActivity extends Activity {
       }
     });
     web.addJavascriptInterface(new Bridge(), "TabletEngine");
-    // targetSdk 35 draws edge to edge: keep the page clear of the title and status bars
-    web.setOnApplyWindowInsetsListener((v, insets) -> {
+    // targetSdk 35 draws edge to edge, and a WebView ignores its own padding: pad a container
+    // by the system bars instead, so the page starts below the status bar
+    FrameLayout root = new FrameLayout(this);
+    root.addView(web);
+    root.setOnApplyWindowInsetsListener((v, insets) -> {
       Insets b = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
       v.setPadding(b.left, b.top, b.right, b.bottom);
       return WindowInsets.CONSUMED;
     });
-    setContentView(web);
+    setContentView(root);
     String page = getIntent().getStringExtra("page");
     web.loadUrl(ORIGIN + (page != null ? page : "index.html"));
   }
