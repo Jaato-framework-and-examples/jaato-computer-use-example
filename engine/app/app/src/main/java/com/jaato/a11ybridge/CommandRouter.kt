@@ -70,6 +70,11 @@ class CommandRouter(
     /** Human-in-the-loop authorization for the single configured daemon (device design §13). */
     private val consent = ConsentGate()
 
+    private companion object {
+        /** (Mali engine app) this app's own package: never in scope, never a gesture target. */
+        val OWN_PACKAGE: String = com.jaato.maliengine.BuildConfig.APPLICATION_ID
+    }
+
     /**
      * True while a consent prompt is on screen. Coordinate `GESTURE` actuation is suppressed
      * during this window so the daemon can't blind-tap its own "Allow" button (the modal owns the
@@ -191,7 +196,10 @@ class CommandRouter(
         // SettleConfig.packageScope is timing-only (exposes neither tree content nor actions), so
         // it is left exactly as the daemon set it.
         val effectiveArgs = if (args.packageScope != null) {
-            val outcome = consent.request(args.packageScope.toSet())
+            // (Mali engine app) The controller lives in this same app: its own package (the page,
+            // the control bar, the consent and approval cards) is never in scope, whatever is
+            // requested, so the model can neither read nor node-click them.
+            val outcome = consent.request(args.packageScope.toSet() - OWN_PACKAGE)
             if (outcome.needsConsent) {
                 requestConsent(outcome.pending, outcome.generation)
                 consentPromptActive = true
@@ -247,6 +255,17 @@ class CommandRouter(
                 "gesture suppressed while awaiting operator consent",
                 retryAfterMs = 500,
             )
+        }
+        // (Mali engine app) The same guard for this app's own surfaces, which share its package
+        // with the controller: no coordinate gesture while an action-approval card is up, or while
+        // this app itself is in front (its control bar and page are not the model's to tap).
+        if (args.action == "GESTURE" && ActionApprovals.isOpen()) {
+            throw DeviceError(ErrorCode.RATE_LIMITED, "gesture suppressed while awaiting operator approval",
+                retryAfterMs = 500)
+        }
+        if (args.action == "GESTURE" && windowLister.foregroundAppPkg() == OWN_PACKAGE) {
+            throw DeviceError(ErrorCode.NOT_ACTIONABLE,
+                "gesture refused: the Mali engine app itself is in front; leave it first (screen_home)")
         }
         val pkgScope = session.get().packageScope
         val needsNode = args.action != "GESTURE" && args.action != "GLOBAL"

@@ -6,15 +6,19 @@ let engineReq = 0, engineOpening = null;
 const enginePending = new Map();  // req -> {tokens, onToken, resolve, reject}
 addEventListener('message', (e) => {
   const m = e.data;
+  // Replies to requests this page never made (a previous page's, delivered after a reload) are ignored.
   if (m.engine === 'opened') {
     const p = engineOpening; engineOpening = null;
+    if (!p) return;
     m.ok ? p.resolve({ms: m.ms, ctx: m.ctx}) : p.reject(new Error('engine failed to open'));
   } else if (m.engine === 'token') {
     const p = enginePending.get(m.req);
+    if (!p) return;
     p.tokens.push(m.token);
     if (p.onToken) p.onToken(m.token);
   } else if (m.engine === 'done') {
     const p = enginePending.get(m.req); enginePending.delete(m.req);
+    if (!p) return;
     if (m.st[0] === -1) p.reject(new Error("prompt + new tokens over the engine's context"));
     else if (m.st[0] === -2) p.reject(new Error('sampling settings out of range'));
     else p.resolve({tokens: p.tokens, promptMs: m.st[1], genMs: m.st[2], stepGpuMs: m.st[3]});

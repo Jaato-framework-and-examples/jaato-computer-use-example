@@ -26,6 +26,9 @@ provider's `complete()` must. Next step: the jaato provider plugin on top of
 | `app/src/main/java/com/jaato/a11ybridge/`, `app/src/test/...`, `app/src/main/res/` | **android-bridge's code, copied in** (from commit 193a6f8; android-bridge itself is untouched): the accessibility service, command router, observe / act / settle / screenshot, consent gate and its 26 unit tests. The WebSocket (`WsClient`) is replaced by `transport/LocalChannel.kt`, an in-app channel to this app's page; `BridgeForegroundService` is not copied (`EngineForegroundService` holds the process); its console screen (`MainActivity`) is not copied either: `MainActivity`'s control bar replaces it (status, Stop / Allow control on the bridge's persisted connect desire, Revoke app access, the overlay grant). `tools/bridge_diff.sh` shows every difference. |
 | `web/device_client.js`, `device.html`, `device_worker.js` | the worker's side of the device channel (android-bridge's protocol as promises), and a probe: hello, ping, windows, an observe with an empty scope |
 | `web/act.html`, `act_worker.js` | a scripted real action, no model: Settings approved, tap the Bluetooth switch with the controller's recovery chain, settle, verify, withdraw the scope |
+| `agent/` | **the repository controller's agent, copied in** (from controller/ at commit 382e45f; controller/ is untouched): `a11y/` (grounding, settle policy, act / settle / recover cycle, approval policy, label redaction, fast path, the Android `screen_*` tools, `tree_text`), `a11y-bridge.yaml` (scope, redaction, approval, loop limits). New: `a11y/local_session.py` (the controller's `DeviceSession` over the in-app channel: no WebSocket, no background pump, text only) and `a11y/approval_overlay.py` (approvals asked on the device). Not copied: the console, the WebSocket registry and device selection, screenshot framing and set-of-marks drawing, step dumps. `tools/controller_diff.sh` shows every difference. |
+| `web/agent_session.py`, `web/jaato_ws/.jaato/agents/a11y-operator.md`, `.../profiles/mali-g720/operator.yaml` | the agent in the app (from `run_controller.py`): connects the app's own device, opens a jaato session per task (jaato #2796), and gives the model the task, the Android guide and the screen; its persona is the controller's, trimmed for a 4096-token context and naming no tools (the model picks them from their descriptions) |
+| `web/runsync_check.py`, `.../profiles/checks/echo-tool.yaml` | check: a synchronous client-tool handler blocks on a coroutine with `run_sync` inside a jaato turn (echo provider, no model) |
 | `build.sh`, `build.gradle.kts`, `app/build.gradle.kts` | the engine library with the NDK into `app/src/main/jniLibs`, then the APK with Gradle (android-bridge's build: AGP 8.7.3, Kotlin 2.0.21; debug key) |
 | `deploy.sh` | installs the APK, fills `files/web` (plus Pyodide 0.28.3) and `files/q8real` (weights from `export_q8.py`) |
 
@@ -108,4 +111,17 @@ adb logcat -s MaliEngine                              # page console lines
   same tap raised a "turn Bluetooth off?" dialog in one run and turned Bluetooth off directly
   in the next: the agent must observe after every action. (Bluetooth was off for about 10 s
   in that run and was restored from adb.)
+- **The agent runs in the app** (step A, in progress). A synchronous tool handler can block on
+  the controller's coroutines with `run_sync` inside a jaato turn (checked with the echo
+  provider: a device ping through the in-app bridge in 42 ms). Approvals for risky actions use
+  android-bridge's consent card over the app being operated (`ActionApprovals`), or a heads-up
+  notification without the overlay grant. Because the controller now shares the bridge's
+  package, the copied router strips the app's own package from every scope and refuses
+  coordinate gestures while an approval is open or while the app itself is in front, so the
+  model can neither read nor tap the app's own control bar, page or approval cards.
+- **First runs:** the model reads a ~2,100-token first prompt (persona 446, tools 1,063, posture
+  blocks 361, guide 138, task and screen) in 13-14 s. With tools named in the persona, it called
+  them by name, which jaato's text-call reader refuses (only offered wire ids count, so markup
+  merely quoted cannot run); the persona now names no tool. To "Hello, what can you do?" it
+  looked and waited three times before replying (88 s): every call re-reads the whole prompt.
 

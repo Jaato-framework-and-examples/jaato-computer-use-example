@@ -43,9 +43,21 @@ class ConsentOverlay(private val ctx: Context) {
         onDeny: (Int) -> Unit,
     ) {
         val labels = AppLabels.list(ctx, pending)
+        showCard("Controller access request", "The controller wants to drive:", labels,
+            { onAllow(generation) }, { onDeny(generation) })
+    }
+
+    /**
+     * (Mali engine app) The same card for any yes/no question: an action the on-device model wants
+     * to take that needs the operator's approval ([ActionApprovals]).
+     */
+    fun showQuestion(title: String, intro: String, body: String, onAllow: () -> Unit, onDeny: () -> Unit) =
+        showCard(title, intro, body, onAllow, onDeny)
+
+    private fun showCard(title: String, intro: String, body: String, onAllow: () -> Unit, onDeny: () -> Unit) {
         main.post {
             removeCurrent() // a superseding request replaces the previous card
-            view = buildView(labels, generation, onAllow, onDeny).also {
+            view = buildView(title, intro, body, onAllow, onDeny).also {
                 runCatching { wm.addView(it, layoutParams()) }
             }
         }
@@ -72,10 +84,11 @@ class ConsentOverlay(private val ctx: Context) {
     ).apply { gravity = Gravity.CENTER }
 
     private fun buildView(
-        labels: String,
-        generation: Int,
-        onAllow: (Int) -> Unit,
-        onDeny: (Int) -> Unit,
+        title: String,
+        intro: String,
+        body: String,
+        onAllow: () -> Unit,
+        onDeny: () -> Unit,
     ): View {
         val themed = ContextThemeWrapper(ctx, android.R.style.Theme_Material_Light)
         val d = ctx.resources.displayMetrics.density
@@ -98,17 +111,17 @@ class ConsentOverlay(private val ctx: Context) {
             elevation = dp(12).toFloat()
         }
         card.addView(TextView(themed).apply {
-            text = "Controller access request"
+            text = title
             textSize = 18f
             setTextColor(0xFF1A1A1A.toInt())
             setPadding(0, 0, 0, dp(12))
         })
         card.addView(TextView(themed).apply {
-            text = "The controller wants to drive:"
+            text = intro
             setTextColor(0xFF444444.toInt())
         })
         card.addView(TextView(themed).apply {
-            text = labels
+            text = body
             textSize = 16f
             setTextColor(0xFF000000.toInt())
             setPadding(0, dp(4), 0, dp(20))
@@ -121,12 +134,12 @@ class ConsentOverlay(private val ctx: Context) {
         row.addView(Button(themed).apply {
             text = "Deny"
             filterTouchesWhenObscured = true
-            setOnClickListener { onDeny(generation); hide() }
+            setOnClickListener { onDeny(); hide() }
         })
         row.addView(Button(themed).apply {
             text = "Allow"
             filterTouchesWhenObscured = true
-            setOnClickListener { onAllow(generation); hide() }
+            setOnClickListener { onAllow(); hide() }
         })
         card.addView(row)
 

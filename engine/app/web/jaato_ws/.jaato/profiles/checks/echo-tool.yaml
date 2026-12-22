@@ -1,0 +1,15 @@
+# A check, not an agent: jaato's echo provider emits one fixed call to the client tool
+# `probe` on the first turn and then echoes, so a turn runs a client-tool handler with no
+# model (web/runsync_check.py).
+name: echo-tool
+description: Deterministic tool-call check with the echo provider (no model)
+provider: echo
+model: echo
+plugins: []
+plugin_configs:
+  echo:
+    tool_call:
+      name: probe
+      args: {}
+    response: "probe returned"
+suppress_base_instructions: true

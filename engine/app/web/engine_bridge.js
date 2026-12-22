@@ -24,7 +24,8 @@ function engineDone(req, st) { engineWorker.postMessage({engine: 'done', req, st
 
 // The device half: the accessibility service copied from android-bridge, reached through the
 // app's MaliBridge interface (its in-app LocalChannel). The worker sends {bridge: 'connect'},
-// {bridge: 'send', frame} and {bridge: 'disconnect'}; the service's frames come back here as
+// {bridge: 'send', frame}, {bridge: 'disconnect'} and action approvals ({bridge: 'askApproval',
+// id, summary, reason} / {bridge: 'cancelApproval', id}); the service's frames come back here as
 // bridgeFrame(text) / bridgeBinary(base64) and go on to the worker as {bridge: 'frame', text}
 // and {bridge: 'binary', b64}. device_client.js is the worker's side.
 function attachDevice(worker) {
@@ -34,7 +35,11 @@ function attachDevice(worker) {
     else if (m.bridge === 'send') {
       if (!MaliBridge.send(m.frame)) worker.postMessage({bridge: 'unsent', frame: m.frame});
     } else if (m.bridge === 'disconnect') MaliBridge.disconnect();
+    else if (m.bridge === 'askApproval') MaliBridge.askApproval(m.id, m.summary, m.reason);
+    else if (m.bridge === 'cancelApproval') MaliBridge.cancelApproval(m.id);
   });
+  // the operator's answer to an action approval (overlay or notification, ActionApprovals)
+  self.approvalAnswer = (id, allow) => worker.postMessage({bridge: 'approval', id, allow});
   self.bridgeFrame = (text) => worker.postMessage({bridge: 'frame', text});
   self.bridgeBinary = (b64) => worker.postMessage({bridge: 'binary', b64});
 }

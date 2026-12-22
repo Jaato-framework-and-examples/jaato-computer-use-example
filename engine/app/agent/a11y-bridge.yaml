@@ -1,0 +1,61 @@
+# The agent's device config (client-side; distinct from the LLM profile). In the Mali
+# engine app the device half runs in the same app (in-app channel), so there is no
+# listener; the model is the profile's (.jaato/profiles/mali-g720/operator.yaml).
+
+device:
+  # REQUIRED, non-empty: scopes both observation and action (01 §13.3).
+  # An empty scope keeps the device fail-closed (nothing observable/actable).
+  # Set to the package(s) under test, e.g. ["com.android.settings"].
+  package_scope: []
+
+screenshot:
+  format: png          # png = deterministic PIL decode + VLM-friendly
+  quality: 80
+  max_dimension: 1280  # downsample target = the model's input resolution
+  crop: null
+
+redaction:
+  mask_password_nodes: true   # composite black over isPassword nodes pre-compression
+  extra_mask_selectors: []
+  # Controller-side (never sent to the device): who decides which on-screen text
+  # is sensitive, so it doesn't reach the model.
+  #   auto     — jaato-premium's pseudonymization when installed and enabled
+  #              (JAATO_REDACTION_ENABLED), else the built-in patterns (default)
+  #   premium  — require jaato-premium; refuse to start without it
+  #   patterns — the built-in patterns below
+  #   off      — nothing
+  # With premium, the DAEMON pseudonymises the text (tree, acks, titles) and the
+  # controller blanks the screenshot regions premium's analyzer flags, with the
+  # same JAATO_REDACTION_* settings and .jaato/redaction.json. With patterns, the
+  # controller replaces matches with [redacted:<kind>] and blanks those regions.
+  # The startup line says which is active.
+  detector: patterns   # (Mali engine app) jaato-premium is not in the Pyodide bundle: the built-in patterns
+  # Built-in pattern categories (patterns mode): secret (API keys/tokens), email,
+  # number (6+ digits: OTPs, phone, card numbers), url (off by default — browser
+  # tasks need the address bar).
+  labels: [secret, email, number]
+
+approval:
+  # Human approval for the MODEL's risky actions: the action pauses until you
+  # type y (allow once) or n / a note (refuse) in the console.
+  #   risky — taps/submits whose target looks irreversible or outward-facing
+  #           (send, pay, delete, sign out, allow, install …), an "OK"/"Yes" that
+  #           confirms such a thing, and taps on unidentifiable targets (default)
+  #   all   — every action that changes the device
+  #   off   — no approval
+  # Your own fast-path commands are never put back to you. With --once there is
+  # no console, so anything that needs approval is refused.
+  mode: risky
+  timeout_s: 120        # unanswered -> refused
+  extra_words: []       # more risky label words, e.g. [archive, merge]
+
+loop:
+  max_steps: 40
+  settle_ceiling_s: 12
+  # Consecutive no-action turns before the loop gives up (agent made no move).
+  max_idle_turns: 2
+  # Local fast path: an idle operator line that is exactly one simple command
+  # ("scroll down", "go back", "tap Wi-Fi", "start menu", …) runs directly on the
+  # device without a model round-trip. Anything else goes to the model.
+  # Disable here or with --no-fast-path.
+  fast_path: true

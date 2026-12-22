@@ -11,6 +11,12 @@ import android.content.Intent
  */
 class ConsentReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // (Mali engine app) an action approval answered from its notification ([ActionApprovals])
+        if (intent.action == ACTION_APPROVE_ACTION || intent.action == ACTION_REFUSE_ACTION) {
+            ActionApprovals.answer(context, intent.getIntExtra(EXTRA_APPROVAL_ID, -1),
+                intent.action == ACTION_APPROVE_ACTION)
+            return
+        }
         val generation = intent.getIntExtra(EXTRA_GENERATION, -1)
         if (generation < 0) return
         val service = BridgeAccessibilityService.instance
@@ -26,5 +32,8 @@ class ConsentReceiver : BroadcastReceiver() {
         const val ACTION_ALLOW = "com.jaato.a11ybridge.CONSENT_ALLOW"
         const val ACTION_DENY = "com.jaato.a11ybridge.CONSENT_DENY"
         const val EXTRA_GENERATION = "generation"
+        const val ACTION_APPROVE_ACTION = "com.jaato.a11ybridge.ACTION_APPROVE"
+        const val ACTION_REFUSE_ACTION = "com.jaato.a11ybridge.ACTION_REFUSE"
+        const val EXTRA_APPROVAL_ID = "approval_id"
     }
 }

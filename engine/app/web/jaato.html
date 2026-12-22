@@ -1,6 +1,10 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>jaato on the Mali-G720</title>
+<form id="taskform" style="display: flex; gap: 8px; margin: 4px 0">
+  <input id="task" placeholder="Starting the agent…" disabled style="flex: 1; font-size: 16px">
+  <button id="send" disabled>Send</button>
+</form>
 <pre id="log" style="white-space: pre-wrap; word-break: break-word">starting
 </pre>
 <script src="engine_bridge.js"></script>
@@ -9,7 +13,30 @@
 // the mali_g720 provider plugin (jaato-provider-mali-g720).
 const out = document.getElementById('log');
 function log(s) { out.textContent += s + '\n'; console.log(s); }
-const w = new Worker('jaato_worker.js');
-w.addEventListener('message', (e) => { if (e.data.log) log(e.data.log); });
+const w = new Worker('jaato_worker.js' + location.search);  // ?script=x.py runs x.py instead of jaato_session.py
+// the task box is usable only while the agent is waiting for a task (nextTask in the worker)
+function taskBox(on) {
+  const box = document.getElementById('task');
+  box.disabled = document.getElementById('send').disabled = !on;
+  box.placeholder = on ? 'A task for the agent, e.g. turn on Bluetooth' : 'The agent is busy…';
+  if (on) box.focus();
+}
+w.addEventListener('message', (e) => {
+  if (e.data.log) log(e.data.log);
+  if (e.data.awaitingTask) taskBox(true);
+});
 attachEngine(w);
+attachDevice(w);
+// tasks for the agent (agent_session.py awaits them with nextTask() in the worker)
+// a task given in the address (&task=...), as if typed: for tests from adb
+const given = new URLSearchParams(location.search).get('task');
+if (given) w.postMessage({task: given});
+document.getElementById('taskform').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const box = document.getElementById('task');
+  if (!box.value.trim()) return;
+  w.postMessage({task: box.value.trim()});
+  box.value = '';
+  taskBox(false);
+});
 </script>

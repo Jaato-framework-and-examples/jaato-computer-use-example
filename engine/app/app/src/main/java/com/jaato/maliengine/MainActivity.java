@@ -18,6 +18,7 @@ import android.graphics.Insets;
 import android.view.WindowInsets;
 import android.util.Base64;
 import android.graphics.Bitmap;
+import com.jaato.a11ybridge.ActionApprovals;
 import com.jaato.a11ybridge.BridgeAccessibilityService;
 import com.jaato.a11ybridge.state.BridgeStatus;
 import com.jaato.a11ybridge.state.Prefs;
@@ -321,6 +322,20 @@ public class MainActivity extends Activity {
     @JavascriptInterface
     public void disconnect() {
       LocalChannel.detachPage(pageLink, "page_disconnect");
+    }
+
+    /** Ask the operator to approve one action (overlay, else notification); the answer comes back
+     * as approvalAnswer(id, allow). */
+    @JavascriptInterface
+    public void askApproval(int id, String summary, String reason) {
+      ActionApprovals.INSTANCE.ask(MainActivity.this, id, summary, reason,
+          allow -> { js("approvalAnswer(" + id + "," + allow + ")"); return kotlin.Unit.INSTANCE; });
+    }
+
+    /** Withdraw an unanswered question (the controller timed out). */
+    @JavascriptInterface
+    public void cancelApproval(int id) {
+      ActionApprovals.INSTANCE.cancel(MainActivity.this, id);
     }
   }
 

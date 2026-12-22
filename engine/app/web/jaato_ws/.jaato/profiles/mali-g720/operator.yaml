@@ -1,0 +1,20 @@
+# The device operator: the repository controller's agent (agent/a11y, copied in) on
+# Qwen2.5-3B-Instruct (8-bit) on the tablet's Mali-G720 GPU. Its persona is the
+# controller's a11y-operator, trimmed for a 4096-token context (agents/a11y-operator.md).
+# plugins: [] loads jaato's core alone (#2183); the screen_* tools are client tools.
+name: operator
+description: Operates this Android tablet with the on-device Qwen2.5-3B-Instruct on the Mali-G720 GPU
+provider: mali_g720
+model: qwen2.5-3b-instruct-q8
+plugins: []
+plugin_configs:
+  mali_g720:
+    tokenizer: /models/tokenizer.json
+    max_new_tokens: 256
+    # Qwen2.5-3B-Instruct's generation_config.json
+    temperature: 0.7
+    top_k: 20
+    top_p: 0.8
+    repetition_penalty: 1.05
+    seed: 1
+suppress_base_instructions: true
