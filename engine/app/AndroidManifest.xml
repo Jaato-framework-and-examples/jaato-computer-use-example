@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.jaato.maliengine">
+  <!-- Foreground service: keeps the process from being frozen while another app is in front. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <application android:label="Mali engine" android:extractNativeLibs="true" android:debuggable="true">
     <activity android:name=".MainActivity" android:exported="true"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
@@ -10,5 +14,10 @@
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <service android:name=".EngineForegroundService" android:exported="false"
+        android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="Keeps the on-device language model and its agent running while the apps it operates are in front." />
+    </service>
   </application>
 </manifest>

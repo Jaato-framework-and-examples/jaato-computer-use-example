@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Background execution probe</title>
+<pre id="log" style="white-space: pre-wrap; word-break: break-word">starting
+</pre>
+<script src="engine_bridge.js"></script>
+<script>
+// Does the page, its worker and the engine keep running while another app is
+// in front? The main thread logs a tick every second; the worker ticks and
+// generates (bg_worker.js); the app logs each engine call on its own (logcat).
+const out = document.getElementById('log');
+function log(s) { out.textContent += s + '\n'; console.log(s); }
+const t0 = Date.now();
+setInterval(() => log(`main tick +${((Date.now() - t0) / 1000).toFixed(1)} s, visibility ${document.visibilityState}`), 1000);
+const w = new Worker('bg_worker.js');
+w.addEventListener('message', (e) => { if (e.data.log) log(e.data.log); });
+attachEngine(w);
+</script>

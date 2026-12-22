@@ -1,0 +1,64 @@
+# Background execution (web/bg.html: worker ticks + back-to-back 48-token engine generations; the app logs each engine call).
+# Sequence: app started, 20 s, Settings brought to the front for 60 s, app brought back.
+
+## Run 1: no foreground service (2026-12-22, Settings in front 21:55:52 -> 21:56:53)
+21:55:35.850 generate 1: start
+21:55:41.358 generate 1: done, 48 tokens, 4538 ms of steps
+21:55:41.365 generate 2: start
+21:55:46.648 generate 2: done, 48 tokens, 4560 ms of steps
+21:55:46.655 generate 3: start
+21:55:51.930 generate 3: done, 48 tokens, 4552 ms of steps
+21:55:51.938 generate 4: start
+21:55:57.234 generate 4: done, 48 tokens, 4572 ms of steps
+21:55:57.243 generate 5: start
+21:56:02.545 generate 5: done, 48 tokens, 4571 ms of steps
+21:56:02.551 generate 6: start
+21:56:57.612 generate 6: done, 48 tokens, 4496 ms of steps
+21:56:57.630 generate 7: start
+21:57:02.889 generate 7: done, 48 tokens, 4540 ms of steps
+21:57:02.895 generate 8: start
+21:57:08.191 generate 8: done, 48 tokens, 4565 ms of steps
+21:57:08.194 generate 9: start
+freezer events (logcat):
+21:55:58.924 D/FreecessHandler: skipping freeze com.jaato.maliengine(10036) result : 53
+21:56:02.933 D/ActivityManager: freezing 26201 com.jaato.maliengine
+21:56:34.342 D/FreecessController: FZ : com.jaato.maliengine(10036) [26201] reason: LEV
+21:56:53.069 D/FreecessController: UFZ : com.jaato.maliengine(10036) [26201] reason: activity
+-> generation 6 took 55 s (4.5 s of steps): the process was frozen from 21:56:02.9 to 21:56:53.1
+
+## Run 2: EngineForegroundService (specialUse) + WebView renderer priority IMPORTANT while hidden (Settings in front 22:00:20 -> 22:01:20)
+22:00:03.309 generate 1: start
+22:00:08.526 generate 1: done, 48 tokens, 4443 ms of steps
+22:00:08.529 generate 2: start
+22:00:13.685 generate 2: done, 48 tokens, 4479 ms of steps
+22:00:13.696 generate 3: start
+22:00:19.035 generate 3: done, 48 tokens, 4613 ms of steps
+22:00:19.041 generate 4: start
+22:00:24.425 generate 4: done, 48 tokens, 4653 ms of steps
+22:00:24.428 generate 5: start
+22:00:29.607 generate 5: done, 48 tokens, 4486 ms of steps
+22:00:29.610 generate 6: start
+22:00:34.811 generate 6: done, 48 tokens, 4502 ms of steps
+22:00:34.815 generate 7: start
+22:00:40.138 generate 7: done, 48 tokens, 4606 ms of steps
+22:00:40.146 generate 8: start
+22:00:45.455 generate 8: done, 48 tokens, 4589 ms of steps
+22:00:45.460 generate 9: start
+22:00:50.742 generate 9: done, 48 tokens, 4561 ms of steps
+22:00:50.749 generate 10: start
+22:00:56.057 generate 10: done, 48 tokens, 4591 ms of steps
+22:00:56.064 generate 11: start
+22:01:01.386 generate 11: done, 48 tokens, 4596 ms of steps
+22:01:01.393 generate 12: start
+22:01:06.677 generate 12: done, 48 tokens, 4573 ms of steps
+22:01:06.685 generate 13: start
+22:01:11.972 generate 13: done, 48 tokens, 4571 ms of steps
+22:01:11.981 generate 14: start
+22:01:17.298 generate 14: done, 48 tokens, 4602 ms of steps
+22:01:17.304 generate 15: start
+22:01:22.637 generate 15: done, 48 tokens, 4604 ms of steps
+22:01:22.643 generate 16: start
+22:01:27.995 generate 16: done, 48 tokens, 4641 ms of steps
+22:01:28.004 generate 17: start
+worker ticks: 90, main ticks: 90
+freezer events: 22:00:27.691 D/FreecessHandler: skipping freeze com.jaato.maliengine(10036) result : 41 (no ActivityManager 'freezing', no FZ)

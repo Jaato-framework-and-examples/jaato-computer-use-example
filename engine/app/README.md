@@ -21,6 +21,8 @@ provider's `complete()` must. Next step: the jaato provider plugin on top of
 | `web/engine_client.js` | worker side: `engineOpen()`, `engineGenerate(ids, maxNew, stop, onToken)` as promises |
 | `web/index.html`, `probe_worker.js` | the probe: Pyodide in a worker, a synchronous Python function blocking on the engine with `pyodide.ffi.run_sync` |
 | `web/jaato.html`, `jaato_worker.js`, `jaato_session.py` | a real jaato session in the worker (the WASM spike's bundle), its model the engine through `../jaato-provider-mali-g720` |
+| `web/bg.html`, `bg_worker.js` | background probe: worker ticks and back-to-back engine generations while another app is in front |
+| `src/.../EngineForegroundService.java` | keeps the process from being frozen while another app is in front |
 | `build.sh` | APK without Gradle: NDK clang, javac, d8, aapt2, zipalign, apksigner (debug key) |
 | `deploy.sh` | installs the APK, fills `files/web` (plus Pyodide 0.28.3) and `files/q8real` (weights from `export_q8.py`) |
 
@@ -68,3 +70,15 @@ adb logcat -s MaliEngine                              # page console lines
 - `am start -S` right after `adb install -r` can deliver the intent to the
   still-running old activity ("intent has been delivered to currently running
   top-most instance") instead of restarting it: `am force-stop` first.
+- **Another app in front freezes the app unless it runs a foreground service**
+  (`results/run_background.txt`). Without one, Android froze the process
+  (`ActivityManager: freezing …`, then Samsung's `FreecessController: FZ`)
+  about 10 s after Settings came to the front, and the engine stopped
+  mid-generation until the app came back (a 4.5 s generation took 55 s). With
+  `EngineForegroundService` (type `specialUse`, ported from android-bridge) and
+  the WebView renderer kept important while hidden, generation continued at
+  the same pace through the minute Settings was in front (16 generations of
+  ~5.3 s, 90 worker ticks in ~90 s), and the freezer gave up ("skipping
+  freeze"). Being merely hidden stopped nothing: the page was `hidden` from the
+  start of run 1, and five generations ran at full speed before the freeze.
+

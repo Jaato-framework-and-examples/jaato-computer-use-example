@@ -1,6 +1,7 @@
 package com.jaato.maliengine;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -49,8 +50,12 @@ public class MainActivity extends Activity {
     // the app creates the folders adb fills: folders adb's shell user creates are closed to this app
     new File(files, "web").mkdirs();
     new File(files, "q8real").mkdirs();
+    // not frozen while another app is in front (results/run_background.txt)
+    startForegroundService(new Intent(this, EngineForegroundService.class));
     WebView.setWebContentsDebuggingEnabled(true);
     web = new WebView(this);
+    // the page's renderer process stays important while the WebView is hidden
+    web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
     WebSettings ws = web.getSettings();
     ws.setJavaScriptEnabled(true);
     ws.setAllowFileAccess(false);
@@ -132,8 +137,10 @@ public class MainActivity extends Activity {
         double[] sp = new double[f.length];
         for (int i = 0; i < f.length; i++) sp[i] = Double.parseDouble(f[i].trim());
         if (sp.length != 5) throw new IllegalArgumentException("sampling needs 5 values: " + sampling);
+        Log.i(TAG, "generate " + req + ": start");
         double[] st = Engine.nativeGenerate(parse(ids), maxNew, parse(stop), sp,
             token -> js("engineToken(" + req + "," + token + ")"));
+        Log.i(TAG, "generate " + req + ": done, " + (int) st[0] + " tokens, " + Math.round(st[2]) + " ms of steps");
         js("engineDone(" + req + ",[" + st[0] + "," + st[1] + "," + st[2] + "," + st[3] + "])");
       });
     }
