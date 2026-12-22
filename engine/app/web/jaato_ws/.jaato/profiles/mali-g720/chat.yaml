@@ -1,0 +1,20 @@
+# Plain chat with Qwen2.5-3B-Instruct (8-bit) on the tablet's Mali-G720 GPU,
+# through the jaato-provider-mali-g720 plugin. plugins: [] loads jaato's core
+# alone (introspection, permission; #2183), which the engine's 4096-token
+# context can hold.
+name: chat
+description: Plain chat with the on-device Qwen2.5-3B-Instruct on the Mali-G720 GPU
+provider: mali_g720
+model: qwen2.5-3b-instruct-q8
+plugins: []
+plugin_configs:
+  mali_g720:
+    tokenizer: /models/tokenizer.json
+    max_new_tokens: 256
+    # Qwen2.5-3B-Instruct's generation_config.json
+    temperature: 0.7
+    top_k: 20
+    top_p: 0.8
+    repetition_penalty: 1.05
+    seed: 1
+suppress_base_instructions: true

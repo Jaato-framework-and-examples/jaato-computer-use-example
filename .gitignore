@@ -34,6 +34,11 @@ keystore.properties
 # --- Runtime / session state: NEVER publish ---
 # Framework workspace state, agent transcripts, and anything captured from a real device.
 .jaato/
+# ...except the Mali engine app's authored jaato profiles (configuration, not
+# runtime state): the rest of that .jaato stays ignored.
+!engine/app/web/jaato_ws/.jaato/
+engine/app/web/jaato_ws/.jaato/*
+!engine/app/web/jaato_ws/.jaato/profiles/
 .claude/
 captures/
 *.webp
