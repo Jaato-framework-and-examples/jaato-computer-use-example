@@ -12,7 +12,9 @@ heads of 128, MLP 11008, vocabulary 151936).
 ## Status
 
 **The NPU cannot hold the whole model**, and reloading layers costs too much to
-work around that. The design is open: a hybrid with the GPU, or a smaller model.
+work around that. **The GPU can** (sections 8-11): it reads a 3200-token prompt
+through all 36 layers in about 20 s and generates 7.5-8 tokens/s from the same
+fp16 weights (projections only); q8 weights would give 11.6 tokens/s.
 See [Where this leaves the design](#where-this-leaves-the-design).
 
 ## Contents
@@ -22,7 +24,7 @@ See [Where this leaves the design](#where-this-leaves-the-design).
 | `nnapi_probe.c` | Lists the NNAPI devices a native binary can use; times one FULLY_CONNECTED (2048 -> 11008) on each, int8 and fp16, checked against a CPU reference |
 | `layer_nnapi.c` | One whole Qwen2.5-3B layer as a single NNAPI graph, with modes for every experiment below (`ablation`, `interleave`, `overhead`, `fp16`, `fp16check`, `pipeline`, `swaptest`) |
 | `attn_nnapi.c` | Attention alone (128 queries over 3200 keys), in variants that isolate each step |
-| `layer_vk.c`, `shaders/` | Qwen2.5-3B on the GPU (Vulkan, fp16): one layer timed per pass and checked against the same reference as `layer_nnapi.c`; or all 36 layers over a whole prompt (`model` mode) |
+| `layer_vk.c`, `shaders/` | Qwen2.5-3B on the GPU (Vulkan, fp16): one layer timed per pass and checked against the same reference as `layer_nnapi.c`; or all 36 layers over a whole prompt (`model` mode); or one generated token's weight reads in fp16, q8 or q4 (`decode` mode) |
 | `qwen_ref.h`, `vk_util.h` | Shared by the above: test weights and float reference layer; Vulkan setup |
 | `vk_probe.c`, `shaders/` | GPU (Mali-G720) through Vulkan compute: peak fp16 arithmetic, peak read bandwidth, and fp16 matrix-multiply kernels at the same shape as `nnapi_probe.c` |
 | `gemv_q4.c` | CPU generation kernel: 4-bit weights x int8 activations with ARM `sdot`, OpenMP; plus a memory-bandwidth test |
@@ -343,12 +345,52 @@ the single-layer check now runs with capacity > length and still passes
 - Not included: the lm_head for the last token (one 2048 -> 151936 multiply
   for one row), and generation.
 
+### 11. Generating on the GPU: 7.5-8 tokens/s in fp16, 11.6 in q8, 14.9 in q4 (`results/run_decode_vk.txt`)
+
+`layer_vk decode fp16|q8|q4` times what a generated token must read: every
+projection of the 36 layers plus the lm_head (2048 -> 151936), one token
+(M = 1), all in one submission with barriers, as generation would run.
+Attention over the cache, RMSNorm, rotary and SwiGLU are not included (about
+110 MB of cache reads per token at 3072 cached, against gigabytes of weights).
+The kernel (`gemv_kn.comp`) reads the prompt path's fp16 weights as they are
+(Wkn[K][N]), so fp16 needs no second copy; `gemv_q.comp` reads weights
+quantised from them, one fp16 scale per 32 inputs and output, symmetric.
+Every shape matched a CPU dot product on the same weights (error <= 0.002).
+
+| Weights | Read per token | One token (GPU, median) | Read at | Tokens/s | MemAvailable after loading |
+|---|---|---|---|---|---|
+| fp16 | 6.17 GB | 124-133 ms | 46-50 GB/s | **7.5-8.1** | 2.3-2.5 GB |
+| q8 | 3.28 GB | 86 ms | 38 GB/s | **11.6** | 4.3-4.6 GB |
+| q4 | 1.74 GB | 67 ms | 26 GB/s | **14.9** | 5.8-6.0 GB |
+| CPU 4-bit, int8 activations (section 5) | 1.8 GB | 45 ms | 38 GB/s | 22 | (own copy) |
+
+Best workgroup per format (threads along outputs x slices of the inputs):
+64x4 for fp16, 32x8 for q8 and q4; the worst choice costs up to 1.8x.
+
+- **fp16 is at the memory limit**: 46-50 GB/s against 52 GB/s peak read
+  (section 8). Nothing but fewer bytes makes it faster.
+- **q8 and q4 are not**: q4 reads at 26 GB/s, half the limit. I don't have
+  evidence yet of why (unpacking cost, or too few loads in flight); the CPU's
+  4-bit kernel reaches 38 GB/s on the same bytes.
+- Shapes timed alone are slower than inside the token (e.g. fp16 up 1.5-2.1 ms
+  alone): one dispatch per submission leaves the GPU idle between runs, and
+  its clock was 260 MHz when read right after. The one-token figures are the
+  ones that count.
+- **Memory decides more than speed.** fp16 for the prompt plus a separate
+  4-bit copy for the CPU needs about 8 GB and leaves about 0.5 GB, so one
+  weight format must serve both. Real-weight accuracy (section 6): int8
+  weights per channel with float activations, KL 0.002 (near-lossless);
+  4-bit/32 with int8 activations, KL 0.10. The GPU's q4 keeps fp16
+  activations; its own accuracy is not measured.
+- Not measured: reading the prompt from q8 or q4 weights (the matrix multiply
+  must unpack them), and a whole generation step with attention.
+
 ## Where this leaves the design
 
 | Part | Measured choice |
 |---|---|
 | Reading the prompt | NPU via NNAPI: fp16, RMSNorm on x/64, folded 1/sqrt(d), shared memory. About 130-200 tok/s, near-lossless. **Only about 14 of 36 layers fit.** |
-| Generating | CPU 4-bit kernel: about 22 tok/s (projections), moderate quality loss |
+| Generating | CPU 4-bit kernel: about 22 tok/s (projections), moderate quality loss, but needs its own weight copy. GPU (section 11): fp16 7.5-8 tok/s on the prompt path's weights; q8 11.6; q4 14.9 |
 
 Open options for the layers that do not fit:
 
@@ -362,8 +404,10 @@ Open options for the layers that do not fit:
   prompt through all 36 layers in about 20 s (160 tokens/s) without
   throttling (section 10). The NPU, by comparison, fits 14 layers and would
   need about 19 s per step just to swap the rest. Gate + up (12-13 ms per
-  layer) is the largest remaining cost. Not measured: generation on this
-  path, and real weights (timing does not depend on values).
+  layer) is the largest remaining cost. Generation (section 11): 7.5-8
+  tokens/s on the same fp16 weights, at the memory limit; q8 weights would
+  give 11.6 and leave 2 GB more memory, if the prompt can be read from them.
+  Not measured: real weights (timing does not depend on values).
 - **A smaller model entirely on the NPU**: Qwen2.5-1.5B needs about 2.6 GB
   fp16, over the limit; Qwen2.5-0.5B (about 1 GB) fits, but may be too weak to
   drive the agent (to be measured with `q_eval.py` plus agent tasks).

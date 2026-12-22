@@ -1,0 +1,74 @@
+# layer_vk decode q4|q8|fp16 10, run one after another (commit after 20363c3). GPU clock read after each run: 260 MHz (idle).
+# Random test weights (qwen_ref.h); q8/q4 quantised from the fp16 ones per 32 inputs; error = kernel vs CPU dot product on the same quantised weights.
+# An earlier fp16 run (same program before q8/q4 were added) gave 130.9-143.4 ms per token across variants, 64x4 130.9 ms.
+GPU: Mali-G720-Immortalis MC12 | Qwen2.5-3B, 128 tokens per step, fp16
+fp->q4 weights: 36 layers + lm_head, 1.74 GB, ready in 15.9 s; MemAvailable 8475 -> 5986 MB
+one shape at a time (layer 0), median of 10 runs:
+  qkv  2048 -> 2560        32x8     0.987 ms |    2.9 MB at   3.0 GB/s | error 0.001 (OK)
+  qkv  2048 -> 2560        64x4     1.231 ms |    2.9 MB at   2.4 GB/s | error 0.001 (OK)
+  o    2048 -> 2048        32x8     0.713 ms |    2.4 MB at   3.3 GB/s | error 0.001 (OK)
+  o    2048 -> 2048        64x4     0.938 ms |    2.4 MB at   2.5 GB/s | error 0.001 (OK)
+  gate 2048 -> 11008       32x8     2.226 ms |   12.7 MB at   5.7 GB/s | error 0.001 (OK)
+  gate 2048 -> 11008       64x4     2.963 ms |   12.7 MB at   4.3 GB/s | error 0.001 (OK)
+  up   2048 -> 11008       32x8     1.866 ms |   12.7 MB at   6.8 GB/s | error 0.001 (OK)
+  up   2048 -> 11008       64x4     2.566 ms |   12.7 MB at   4.9 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       32x8     2.574 ms |   12.7 MB at   4.9 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       64x4     2.782 ms |   12.7 MB at   4.6 GB/s | error 0.001 (OK)
+  lm_head 2048 -> 151936   32x8     8.419 ms |  175.0 MB at  20.8 GB/s | error 0.002 (OK)
+  lm_head 2048 -> 151936   64x4     6.489 ms |  175.0 MB at  27.0 GB/s | error 0.002 (OK)
+one token, 32x8  : 36 layers   61.1 ms; with lm_head   67.2 ms GPU (65.3-68.4), wall   67.9 ms | 1.74 GB at 25.8 GB/s -> 14.9 tokens/s (attention not included)
+one token, 64x4  : 36 layers   89.2 ms; with lm_head   96.9 ms GPU (95.5-97.9), wall   97.6 ms | 1.74 GB at 17.9 GB/s -> 10.3 tokens/s (attention not included)
+MemAvailable at end 5797 MB
+260000
+GPU: Mali-G720-Immortalis MC12 | Qwen2.5-3B, 128 tokens per step, fp16
+fp->q8 weights: 36 layers + lm_head, 3.28 GB, ready in 16.8 s; MemAvailable 8528 -> 4564 MB
+one shape at a time (layer 0), median of 10 runs:
+  qkv  2048 -> 2560        32x8     1.155 ms |    5.6 MB at   4.8 GB/s | error 0.001 (OK)
+  qkv  2048 -> 2560        64x4     1.088 ms |    5.6 MB at   5.1 GB/s | error 0.001 (OK)
+  o    2048 -> 2048        32x8     0.807 ms |    4.5 MB at   5.5 GB/s | error 0.001 (OK)
+  o    2048 -> 2048        64x4     0.879 ms |    4.5 MB at   5.1 GB/s | error 0.001 (OK)
+  gate 2048 -> 11008       32x8     2.343 ms |   24.0 MB at  10.2 GB/s | error 0.001 (OK)
+  gate 2048 -> 11008       64x4     1.707 ms |   24.0 MB at  14.0 GB/s | error 0.001 (OK)
+  up   2048 -> 11008       32x8     1.764 ms |   24.0 MB at  13.6 GB/s | error 0.001 (OK)
+  up   2048 -> 11008       64x4     2.232 ms |   24.0 MB at  10.7 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       32x8     4.043 ms |   24.0 MB at   5.9 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       64x4     3.905 ms |   24.0 MB at   6.1 GB/s | error 0.001 (OK)
+  lm_head 2048 -> 151936   32x8    18.044 ms |  330.6 MB at  18.3 GB/s | error 0.001 (OK)
+  lm_head 2048 -> 151936   64x4    18.326 ms |  330.6 MB at  18.0 GB/s | error 0.001 (OK)
+one token, 32x8  : 36 layers   75.8 ms; with lm_head   86.0 ms GPU (83.8-86.9), wall   86.5 ms | 3.28 GB at 38.1 GB/s -> 11.6 tokens/s (attention not included)
+one token, 64x4  : 36 layers   90.5 ms; with lm_head  106.7 ms GPU (104.2-107.8), wall  107.5 ms | 3.28 GB at 30.7 GB/s -> 9.4 tokens/s (attention not included)
+MemAvailable at end 4311 MB
+260000
+GPU: Mali-G720-Immortalis MC12 | Qwen2.5-3B, 128 tokens per step, fp16
+fp16 weights: 36 layers + lm_head, 6.17 GB, ready in 5.4 s; MemAvailable 8532 -> 2546 MB
+one shape at a time (layer 0), median of 10 runs:
+  qkv  2048 -> 2560        16x16    1.163 ms |   10.5 MB at   9.0 GB/s | error 0.001 (OK)
+  qkv  2048 -> 2560        32x8     1.249 ms |   10.5 MB at   8.4 GB/s | error 0.001 (OK)
+  qkv  2048 -> 2560        64x4     0.971 ms |   10.5 MB at  10.8 GB/s | error 0.001 (OK)
+  qkv  2048 -> 2560        8x32     1.579 ms |   10.5 MB at   6.6 GB/s | error 0.001 (OK)
+  o    2048 -> 2048        16x16    0.937 ms |    8.4 MB at   9.0 GB/s | error 0.002 (OK)
+  o    2048 -> 2048        32x8     0.822 ms |    8.4 MB at  10.2 GB/s | error 0.002 (OK)
+  o    2048 -> 2048        64x4     0.688 ms |    8.4 MB at  12.2 GB/s | error 0.002 (OK)
+  o    2048 -> 2048        8x32     1.562 ms |    8.4 MB at   5.4 GB/s | error 0.002 (OK)
+  gate 2048 -> 11008       16x16    2.238 ms |   45.1 MB at  20.2 GB/s | error 0.001 (OK)
+  gate 2048 -> 11008       32x8     3.109 ms |   45.1 MB at  14.5 GB/s | error 0.001 (OK)
+  gate 2048 -> 11008       64x4     2.092 ms |   45.1 MB at  21.6 GB/s | error 0.001 (OK)
+  gate 2048 -> 11008       8x32     1.882 ms |   45.1 MB at  24.0 GB/s | error 0.001 (OK)
+  up   2048 -> 11008       16x16    1.494 ms |   45.1 MB at  30.2 GB/s | error 0.001 (OK)
+  up   2048 -> 11008       32x8     2.073 ms |   45.1 MB at  21.8 GB/s | error 0.001 (OK)
+  up   2048 -> 11008       64x4     2.035 ms |   45.1 MB at  22.2 GB/s | error 0.001 (OK)
+  up   2048 -> 11008       8x32     1.840 ms |   45.1 MB at  24.5 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       16x16    2.201 ms |   45.1 MB at  20.5 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       32x8     3.319 ms |   45.1 MB at  13.6 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       64x4     4.089 ms |   45.1 MB at  11.0 GB/s | error 0.001 (OK)
+  down 11008 -> 2048       8x32     4.118 ms |   45.1 MB at  11.0 GB/s | error 0.001 (OK)
+  lm_head 2048 -> 151936   16x16   20.968 ms |  622.3 MB at  29.7 GB/s | error 0.002 (OK)
+  lm_head 2048 -> 151936   32x8    20.971 ms |  622.3 MB at  29.7 GB/s | error 0.002 (OK)
+  lm_head 2048 -> 151936   64x4    24.391 ms |  622.3 MB at  25.5 GB/s | error 0.002 (OK)
+  lm_head 2048 -> 151936   8x32    38.961 ms |  622.3 MB at  16.0 GB/s | error 0.002 (OK)
+one token, 16x16 : 36 layers  123.1 ms; with lm_head  135.7 ms GPU (135.2-141.6), wall  136.4 ms | 6.17 GB at 45.5 GB/s -> 7.4 tokens/s (attention not included)
+one token, 32x8  : 36 layers  119.7 ms; with lm_head  133.3 ms GPU (128.7-138.6), wall  134.5 ms | 6.17 GB at 46.3 GB/s -> 7.5 tokens/s (attention not included)
+one token, 64x4  : 36 layers  107.1 ms; with lm_head  124.0 ms GPU (123.7-129.7), wall  124.6 ms | 6.17 GB at 49.7 GB/s -> 8.1 tokens/s (attention not included)
+one token, 8x32  : 36 layers  185.1 ms; with lm_head  227.4 ms GPU (224.7-229.8), wall  228.0 ms | 6.17 GB at 27.1 GB/s -> 4.4 tokens/s (attention not included)
+MemAvailable at end 2282 MB
+260000

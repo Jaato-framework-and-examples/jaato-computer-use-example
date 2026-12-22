@@ -25,6 +25,7 @@
 //
 // Run: adb shell /data/local/tmp/layer_vk [runs] [cache lengths ...] [softmax-diag]   (e.g. 10 0 3072)
 //      adb shell /data/local/tmp/layer_vk model <chunks> <repeats>                     (e.g. model 25 3)
+//      adb shell /data/local/tmp/layer_vk decode fp16|q8|q4 [runs]   (one token's weight reads, M = 1)
 // softmax-diag also times the softmax pass alone and diagnostic builds of it
 // (reads only; transposed output, and its writes alone) on each configuration's scores.
 #include <math.h>
@@ -320,6 +321,188 @@ static int run_model(Ctx *c, int chunks, int repeats) {
   return 0;
 }
 
+// ---- decode mode: one token's weight reads (M = 1) ----
+// Times the matrix-vector kernel variants on each projection shape (checked
+// against a CPU dot product), then one token's projections through all 36 layers
+// plus the lm_head in one submission, barriers between, as generation would run.
+// fp16: on the prompt path's weights (Wkn). q8 / q4: weights quantised from
+// them, one fp16 scale per 32 inputs and output (gemv_q.comp); timing and
+// kernel correctness only, the quantisation error is not measured here.
+
+static double median_ms(Ctx *c, const Pass *p, int np, int runs, double *lo, double *hi, double *wall_med) {
+  VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL};
+  CHECK(vkBeginCommandBuffer(c->cb, &bi));
+  vkCmdResetQueryPool(c->cb, c->qp, 0, 2);
+  vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c->qp, 0);
+  record(c->cb, p, np, c->qp, np);
+  CHECK(vkEndCommandBuffer(c->cb));
+  double t[64], w[64];
+  for (int r = 0; r < runs + 1; r++) {
+    double w0 = now_ms();
+    submit_wait(c);
+    double wall = now_ms() - w0;
+    uint64_t ts[2];
+    CHECK(vkGetQueryPoolResults(dev, c->qp, 0, 2, sizeof ts, ts, sizeof(uint64_t),
+                                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+    if (r) { t[r - 1] = (ts[1] - ts[0]) * c->props.limits.timestampPeriod / 1e6; w[r - 1] = wall; }
+  }
+  qsort(t, runs, sizeof(double), cmp_d);
+  qsort(w, runs, sizeof(double), cmp_d);
+  if (lo) *lo = t[0];
+  if (hi) *hi = t[runs - 1];
+  if (wall_med) *wall_med = w[runs / 2];
+  return t[runs / 2];
+}
+
+// Largest error over 64 sampled outputs of y = x . W, W given as a function of (k, n),
+// relative to the sum of |products| / sqrt(K).
+typedef double (*WeightAt)(const void *ctx, int k, int n);
+static double check_gemv(const h16 *x, const h16 *y, int K, int N, WeightAt wat, const void *ctx) {
+  double worst = 0;
+  for (int s = 0; s < 64; s++) {
+    int n = (int)(((long)s * 7919) % N);
+    double ref = 0, sc = 0;
+    for (int k = 0; k < K; k++) {
+      double pr = (double)x[k] * wat(ctx, k, n);
+      ref += pr;
+      sc += fabs(pr);
+    }
+    double e = fabs((double)y[n] - ref) / (sc / sqrt((double)K) + 1e-9);
+    if (e > worst) worst = e;
+  }
+  return worst;
+}
+
+// A projection's weights in the form a decode kernel reads.
+typedef struct { int K, N; Buf w, sc; } DW;  // sc only for q8 / q4
+typedef struct { const h16 *w; int N; } F16At;
+static double f16_at(const void *c, int k, int n) { const F16At *f = c; return (double)f->w[(size_t)k * f->N + n]; }
+typedef struct { const uint32_t *q; const h16 *sc; int N, bits; } QAt;
+static double q_at(const void *c, int k, int n) {
+  const QAt *f = c;
+  int per = 32 / f->bits;  // outputs per uint
+  uint32_t u = f->q[(size_t)k * (f->N / per) + n / per];
+  int sh = (n % per) * f->bits, v;
+  if (f->bits == 8) v = (int8_t)(u >> sh);
+  else v = (int)((u >> sh) & 15u) - 8;
+  return v * (double)f->sc[(size_t)(k / 32) * f->N + n];
+}
+// Quantise Wkn[K][N] fp16 to `bits` (8 or 4) per 32-input group, symmetric.
+static DW quantise(const h16 *w, int K, int N, int bits) {
+  DW d = {K, N, make_buf((size_t)K * N * bits / 8), make_buf(sizeof(h16) * (size_t)(K / 32) * N)};
+  const int per = 32 / bits, qmax = bits == 8 ? 127 : 7;
+  uint32_t *q = d.w.map;
+  h16 *sc = d.sc.map;
+  memset(q, 0, d.w.size);
+  for (int g = 0; g < K / 32; g++)
+    for (int n = 0; n < N; n++) {
+      float m = 0;
+      for (int k = g * 32; k < g * 32 + 32; k++) m = fmaxf(m, fabsf((float)w[(size_t)k * N + n]));
+      h16 s = (h16)(m / qmax);
+      sc[(size_t)g * N + n] = s;
+      float inv = (float)s ? 1.0f / (float)s : 0.0f;
+      for (int k = g * 32; k < g * 32 + 32; k++) {
+        int v = (int)lrintf((float)w[(size_t)k * N + n] * inv);
+        v = v > qmax ? qmax : v < -qmax ? -qmax : v;
+        uint32_t bitsv = bits == 8 ? (uint32_t)(v & 255) : (uint32_t)(v + 8);
+        q[(size_t)k * (N / per) + n / per] |= bitsv << ((n % per) * bits);
+      }
+    }
+  return d;
+}
+static DW dw_clone(const DW *s) {
+  DW d = {s->K, s->N, make_buf(s->w.size), s->sc.size ? make_buf(s->sc.size) : (Buf){0}};
+  memcpy(d.w.map, s->w.map, s->w.size);
+  if (s->sc.size) memcpy(d.sc.map, s->sc.map, s->sc.size);
+  return d;
+}
+
+static int run_decode(Ctx *c, int bits, int runs) {
+  long mem0 = mem_available_mb();
+  double t0 = now_ms();
+  Layer *L = make_layer();
+  LayerW w0 = make_weights();  // layer 0 in fp16 Wkn, the source of every format
+  fill_weights(&w0, L);
+  Buf lm16 = make_buf(sizeof(h16) * (size_t)D * VOCAB);  // lm_head, Wkn[D][VOCAB]
+  rng = 7;
+  for (size_t i = 0; i < (size_t)D * VOCAB; i++) ((h16 *)lm16.map)[i] = (h16)(frand() * 0.05);
+  const char *names[6] = {"qkv  2048 -> 2560", "o    2048 -> 2048", "gate 2048 -> 11008",
+                          "up   2048 -> 11008", "down 11008 -> 2048", "lm_head 2048 -> 151936"};
+  Buf *src[6] = {&w0.wqkv, &w0.wo, &w0.wg, &w0.wu, &w0.wd, &lm16};
+  int KN[6][2] = {{D, NQKV}, {D, D}, {D, FF}, {D, FF}, {FF, D}, {D, VOCAB}};
+  DW m[LAYERS][5], head;
+  for (int j = 0; j < 6; j++) {
+    DW d = bits == 16 ? (DW){KN[j][0], KN[j][1], *src[j], {0}} : quantise(src[j]->map, KN[j][0], KN[j][1], bits);
+    if (j < 5) m[0][j] = d;
+    else head = d;
+  }
+  for (int l = 1; l < LAYERS; l++)
+    for (int j = 0; j < 5; j++) m[l][j] = dw_clone(&m[0][j]);
+  double bytes = 0;
+  for (int l = 0; l < LAYERS; l++)
+    for (int j = 0; j < 5; j++) bytes += m[l][j].w.size + m[l][j].sc.size;
+  bytes += head.w.size + head.sc.size;
+  printf("fp%s weights: 36 layers + lm_head, %.2f GB, ready in %.1f s; MemAvailable %ld -> %ld MB\n",
+         bits == 16 ? "16" : bits == 8 ? "->q8" : "->q4", bytes / 1e9, (now_ms() - t0) / 1e3, mem0, mem_available_mb());
+  Buf x = make_buf(sizeof(h16) * FF), y = make_buf(sizeof(h16) * VOCAB);
+  rng = 99;
+  for (int i = 0; i < FF; i++) ((h16 *)x.map)[i] = (h16)frand();
+
+  struct { const char *name; const unsigned char *spv; unsigned len; int NT, out; } v16[] = {
+      {"16x16", gemv_kn_16x16_spv, gemv_kn_16x16_spv_len, 16, 4},
+      {"32x8", gemv_kn_32x8_spv, gemv_kn_32x8_spv_len, 32, 4},
+      {"64x4", gemv_kn_64x4_spv, gemv_kn_64x4_spv_len, 64, 4},
+      {"8x32", gemv_kn_8x32_spv, gemv_kn_8x32_spv_len, 8, 4},
+  }, v8[] = {
+      {"32x8", gemv_q8_32x8_spv, gemv_q8_32x8_spv_len, 32, 4},
+      {"64x4", gemv_q8_64x4_spv, gemv_q8_64x4_spv_len, 64, 4},
+  }, v4[] = {
+      {"32x8", gemv_q4_32x8_spv, gemv_q4_32x8_spv_len, 32, 8},
+      {"64x4", gemv_q4_64x4_spv, gemv_q4_64x4_spv_len, 64, 8},
+  }, *v = bits == 16 ? v16 : bits == 8 ? v8 : v4;
+  const int NV = bits == 16 ? 4 : 2;
+  #define DSET(d) (d.sc.size ? set_of(4, &x, &d.w, &y, &d.sc) : set_of(3, &x, &d.w, &y))
+  #define PASS(nm, d, vi, ds_) (Pass){nm, pl[vi], ds_, (uint32_t)((d.N / v[vi].out + v[vi].NT - 1) / v[vi].NT), 1, 1, \
+                                      {1, d.N, d.K, 1, d.N, 0}}
+  VkPipeline pl[4];
+  for (int vi = 0; vi < NV; vi++) pl[vi] = make_pipeline(playout, v[vi].spv, v[vi].len);
+  printf("one shape at a time (layer 0), median of %d runs:\n", runs);
+  for (int j = 0; j < 6; j++) {
+    DW d = j < 5 ? m[0][j] : head;
+    VkDescriptorSet ds = DSET(d);
+    for (int vi = 0; vi < NV; vi++) {
+      Pass ps = PASS(names[j], d, vi, ds);
+      memset(y.map, 0, y.size);
+      double t = median_ms(c, &ps, 1, runs, NULL, NULL, NULL);
+      F16At fa = {d.w.map, d.N};
+      QAt qa = {d.w.map, d.sc.map, d.N, bits};
+      double e = check_gemv(x.map, y.map, d.K, d.N, bits == 16 ? f16_at : q_at, bits == 16 ? (void *)&fa : (void *)&qa);
+      double mb = (d.w.size + d.sc.size) / 1e6;
+      printf("  %-24s %-6s %7.3f ms | %6.1f MB at %5.1f GB/s | error %.3f %s\n", names[j], v[vi].name, t, mb, mb / t, e,
+             e < 0.05 ? "(OK)" : "(CHECK)");
+    }
+  }
+  // one token: 36 layers x 5 projections + lm_head, one submission
+  const int NP = LAYERS * 5 + 1;
+  Pass *tok = malloc(sizeof(Pass) * NP);
+  VkDescriptorSet *tds = malloc(sizeof(VkDescriptorSet) * NP);
+  for (int l = 0; l < LAYERS; l++)
+    for (int j = 0; j < 5; j++) tds[l * 5 + j] = DSET(m[l][j]);
+  tds[NP - 1] = DSET(head);
+  for (int vi = 0; vi < NV; vi++) {
+    for (int l = 0; l < LAYERS; l++)
+      for (int j = 0; j < 5; j++) tok[l * 5 + j] = PASS(names[j], m[l][j], vi, tds[l * 5 + j]);
+    tok[NP - 1] = PASS(names[5], head, vi, tds[NP - 1]);
+    double lo, hi, wall, tl = median_ms(c, tok, NP - 1, runs, NULL, NULL, NULL);
+    double tt = median_ms(c, tok, NP, runs, &lo, &hi, &wall);
+    printf("one token, %-6s: 36 layers %6.1f ms; with lm_head %6.1f ms GPU (%.1f-%.1f), wall %6.1f ms | %.2f GB at %4.1f GB/s"
+           " -> %.1f tokens/s (attention not included)\n",
+           v[vi].name, tl, tt, lo, hi, wall, bytes / 1e9, bytes / 1e6 / tt, 1e3 / tt);
+  }
+  printf("MemAvailable at end %ld MB\n", mem_available_mb());
+  return 0;
+}
+
 int main(int argc, char **argv) {
   Ctx c;
   uint32_t qfam;
@@ -367,6 +550,11 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "model")) {
     if (argc < 4) { printf("usage: layer_vk model <chunks> <repeats>\n"); return 1; }
     return run_model(&c, atoi(argv[2]), atoi(argv[3]));
+  }
+  if (argc > 2 && !strcmp(argv[1], "decode")) {
+    int bits = !strcmp(argv[2], "fp16") ? 16 : !strcmp(argv[2], "q8") ? 8 : !strcmp(argv[2], "q4") ? 4 : 0;
+    if (!bits) { printf("usage: layer_vk decode fp16|q8|q4 [runs]\n"); return 1; }
+    return run_decode(&c, bits, argc > 3 ? atoi(argv[3]) : 10);
   }
 
   // ---- single-layer mode ----

@@ -1,0 +1,53 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+// One token (M = 1) on quantised weights: y[N] = x[K] . (q[K][N] * scale), with
+// one fp16 scale per 32 inputs (k) and output (n), symmetric (no zero point).
+// Each uint of Wq holds OUT neighbouring outputs of one k: 4 signed bytes (Q8)
+// or 8 nibbles stored +8 (Q4), so every invocation reads 4 bytes per k and
+// neighbouring invocations read neighbouring memory. Workgroup NT x KS as in
+// gemv_kn.comp; K/KS must be a multiple of 32.
+#ifdef Q4
+#define OUT 8
+#else
+#define OUT 4
+#endif
+layout(local_size_x = NT, local_size_y = KS) in;
+layout(std430, binding = 0) readonly buffer BX { float16_t X[]; };
+layout(std430, binding = 1) readonly buffer BW { uint Wq[]; };       // [K][N / OUT]
+layout(std430, binding = 2) writeonly buffer BY { f16vec4 Y[]; };
+layout(std430, binding = 3) readonly buffer BS { f16vec4 Sc[]; };    // [K / 32][N / 4]
+layout(push_constant) uniform Pc { int M; int N; int K; int S; int LDW; int BSW; } p;
+shared vec4 part[KS][NT][OUT / 4];
+void main() {
+  int lx = int(gl_LocalInvocationID.x), ly = int(gl_LocalInvocationID.y);
+  int u = int(gl_WorkGroupID.x) * NT + lx, NU = p.N / OUT, N4 = p.N / 4, KL = p.K / KS;
+  vec4 acc[OUT / 4];
+  [[unroll]] for (int j = 0; j < OUT / 4; j++) acc[j] = vec4(0.0);
+  if (u < NU)
+    for (int g = ly * KL; g < (ly + 1) * KL; g += 32) {
+      vec4 a[OUT / 4];
+      [[unroll]] for (int j = 0; j < OUT / 4; j++) a[j] = vec4(0.0);
+      for (int k = g; k < g + 32; k++) {
+        uint w = Wq[k * NU + u];
+        float xk = float(X[k]);
+#ifdef Q4
+        [[unroll]] for (int j = 0; j < 2; j++)
+          a[j] += xk * (vec4((uvec4(w) >> uvec4(16 * j, 16 * j + 4, 16 * j + 8, 16 * j + 12)) & 15u) - 8.0);
+#else
+        a[0] += xk * vec4((ivec4(int(w)) << ivec4(24, 16, 8, 0)) >> 24);  // sign-extended bytes
+#endif
+      }
+      [[unroll]] for (int j = 0; j < OUT / 4; j++) acc[j] += a[j] * vec4(Sc[(g / 32) * N4 + u * (OUT / 4) + j]);
+    }
+  [[unroll]] for (int j = 0; j < OUT / 4; j++) part[ly][lx][j] = acc[j];
+  barrier();
+  if (ly == 0 && u < NU) {
+    [[unroll]] for (int j = 0; j < OUT / 4; j++) {
+      vec4 s = vec4(0.0);
+      [[unroll]] for (int i = 0; i < KS; i++) s += part[i][lx][j];
+      Y[u * (OUT / 4) + j] = f16vec4(s);
+    }
+  }
+}

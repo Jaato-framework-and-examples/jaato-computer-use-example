@@ -55,6 +55,14 @@ spv gemm_sh gemm_sh_64x128_4x8 -DBM=64 -DBN=128 -DTM=4 -DTN=8 -DBK=32
 spv gemm_sh gemm_sh_128x64_8x4 -DBM=128 -DBN=64 -DTM=8 -DTN=4 -DBK=32
 spv gemv gemv
 spv gemv_t gemv_t
+spv gemv_kn gemv_kn_16x16 -DNT=16 -DKS=16
+spv gemv_kn gemv_kn_32x8 -DNT=32 -DKS=8
+spv gemv_kn gemv_kn_64x4 -DNT=64 -DKS=4
+spv gemv_kn gemv_kn_8x32 -DNT=8 -DKS=32
+spv gemv_q gemv_q8_64x4 -DNT=64 -DKS=4
+spv gemv_q gemv_q8_32x8 -DNT=32 -DKS=8
+spv gemv_q gemv_q4_64x4 -DNT=64 -DKS=4 -DQ4
+spv gemv_q gemv_q4_32x8 -DNT=32 -DKS=8 -DQ4
 spv peak peak
 spv stream stream
 (cd build && for f in *.spv; do xxd -i -n "${f%.spv}_spv" "$f"; done) > build/vk_spv.h
