@@ -59,6 +59,8 @@ def screen_result(controller: Controller, ack: str) -> dict:
     app: the model reads text only, so there is no set-of-marks screenshot.)"""
     labels = getattr(controller, "labels", None) or NOOP
     ack = labels.clean(ack)
+    if controller.consent_note:  # (Mali engine app) the operator refused (or did not answer) an app
+        ack = f"{ack}\n{controller.consent_note}"
     obs = controller.pending_observation
     if obs is None:
         return {"result": ack}

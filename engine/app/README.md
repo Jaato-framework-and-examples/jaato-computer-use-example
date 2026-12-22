@@ -142,4 +142,17 @@ adb logcat -s MaliEngine                              # page console lines
   refuses Back while the app is in front ("go to the Home screen instead"), as it refuses
   gestures. The model then replied instead of going Home: choosing between similar tools is
   this 3B model's weak point.
+- **Consent timing and a pinned scope** (`results/run_consent_scope.txt`). The model had been
+  given an app's empty screen while its consent question was still open, and wandered (it
+  opened Spotify). The copied router now reports in `configure` which apps await the
+  operator's answer and sends a `consent` event with the decision; the copied controller
+  waits for it before observing, and tells the model plainly when an app was refused. A page
+  can pin its scope (`&scope=pkg,pkg`): only those apps are readable or actionable and the
+  controller stops following the foreground app. In the lottery task (launcher and Chrome
+  pinned) the agent waited for approval at startup and stayed within them; the third screen
+  then filled the 4096-token context, which only one step per turn with jaato's GC (#2796)
+  will fix.
+- **Compact screen text** (`results/run_compact_screen.txt`): no bounds, view ids without their
+  package prefix, short class names: a real Settings screen of 22 elements takes 474 tokens
+  instead of 1017.
 

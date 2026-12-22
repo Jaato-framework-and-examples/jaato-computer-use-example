@@ -3,11 +3,14 @@
 // `hello`; deviceRequest(verb, args) with the response's data (rejects on ok:false, or when
 // the service is not connected); deviceOnEvent(fn) sees every unsolicited event.
 // For the agent's in-app session (agent/a11y/local_session.py), which cannot run a background
-// pump while a tool handler blocks: `settled` events queue here until deviceWaitSettled() takes
-// them (the original session's asyncio.Queue), and `bye` is recorded (deviceState()).
+// pump while a tool handler blocks: `settled` and `consent` events queue here until
+// deviceWaitEvent() takes them (the original session's asyncio.Queue), and `bye` is recorded.
 // deviceAskApproval(summary, reason) asks the operator to approve one action (ActionApprovals).
 let deviceSeq = 0, deviceHello = null, deviceAlive = false, deviceByeReason = null, approvalSeq = 0;
-const devicePending = new Map(), deviceEventFns = [], settledQueue = [], settledWaiters = [], approvalPending = new Map();
+const devicePending = new Map(), deviceEventFns = [], approvalPending = new Map();
+// events the agent's session waits on: queued until taken (deviceWaitEvent)
+const WAITED_EVENTS = ['settled', 'consent'];
+const eventQueues = {settled: [], consent: []}, eventWaiters = {settled: [], consent: []};
 addEventListener('message', (e) => {
   const m = e.data;
   if (m.bridge === 'frame') {
@@ -20,9 +23,9 @@ addEventListener('message', (e) => {
     } else if (f.kind === 'event') {
       if (f.event === 'hello') { deviceAlive = true; deviceByeReason = null; }
       if (f.event === 'bye') { deviceAlive = false; deviceByeReason = f.data.reason; }
-      if (f.event === 'settled') {
-        const w = settledWaiters.shift();
-        w ? w(f.data) : settledQueue.push(f.data);
+      if (WAITED_EVENTS.includes(f.event)) {
+        const w = eventWaiters[f.event].shift();
+        w ? w(f.data) : eventQueues[f.event].push(f.data);
       }
       if (f.event === 'hello' && deviceHello) { const h = deviceHello; deviceHello = null; h(f.data); }
       for (const fn of deviceEventFns) fn(f.event, f.data);
@@ -46,19 +49,20 @@ function deviceRequest(verb, args) {
   });
 }
 function deviceOnEvent(fn) { deviceEventFns.push(fn); }
-// The next `settled` event (already queued, or the next to arrive); rejects TIMEOUT after timeoutMs.
-function deviceWaitSettled(timeoutMs) {
-  if (settledQueue.length) return Promise.resolve(settledQueue.shift());
+// The next `name` event (already queued, or the next to arrive); rejects TIMEOUT after timeoutMs.
+function deviceWaitEvent(name, timeoutMs) {
+  if (eventQueues[name].length) return Promise.resolve(eventQueues[name].shift());
   return new Promise((resolve, reject) => {
     const w = (d) => { clearTimeout(t); resolve(d); };
     const t = setTimeout(() => {
-      const i = settledWaiters.indexOf(w);
-      if (i >= 0) settledWaiters.splice(i, 1);
-      reject(Object.assign(new Error('TIMEOUT: settled event not received'), {code: 'TIMEOUT'}));
+      const i = eventWaiters[name].indexOf(w);
+      if (i >= 0) eventWaiters[name].splice(i, 1);
+      reject(Object.assign(new Error(`TIMEOUT: ${name} event not received`), {code: 'TIMEOUT'}));
     }, timeoutMs);
-    settledWaiters.push(w);
+    eventWaiters[name].push(w);
   });
 }
+function deviceWaitSettled(timeoutMs) { return deviceWaitEvent('settled', timeoutMs); }
 function deviceState() { return {alive: deviceAlive, byeReason: deviceByeReason}; }
 // Ask the operator to approve one action; resolves true (Allow) or false (Deny). The caller
 // withdraws an unanswered question with deviceCancelApproval(id) (its id is the promise's .id).

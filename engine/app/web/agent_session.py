@@ -56,8 +56,16 @@ async def device_session(timeout_s: float = 600.0) -> DeviceSession:
     return DeviceSession(hello.to_py())
 
 
+def pinned_scope():
+    """Apps pinned for this page (&scope=pkg,pkg in its address): only they can be read or acted on,
+    instead of following whichever app is in front. None: a11y-bridge.yaml's package_scope."""
+    params = dict(p.split("=", 1) for p in str(js.location.search).lstrip("?").split("&") if "=" in p)
+    raw = params.get("scope")
+    return [js.decodeURIComponent(x).strip() for x in raw.split(",") if x.strip()] if raw else None
+
+
 async def main() -> None:
-    cfg = config.load(AGENT_DIR)
+    cfg = config.load(AGENT_DIR, scope_override=pinned_scope())
     policy = RiskPolicy(cfg.approval_mode, cfg.approval_extra_words)
     labels = redact.build(cfg.label_detector, cfg.label_categories, AGENT_DIR)
     approvals = OverlayApprovalBroker(emit, timeout_s=cfg.approval_timeout_s)
@@ -76,6 +84,9 @@ async def main() -> None:
     controller = Controller(session, audit, cfg.package_scope, cfg.screenshot_defaults, cfg.redaction,
                             cfg.settle_ceiling_s, follow_foreground=follow_foreground, reacquire=reacquire,
                             labels=labels, policy=policy, approver=approvals)
+    controller.consent_timeout_s = cfg.approval_timeout_s
+    if cfg.package_scope:
+        emit(f"[device] pinned scope {cfg.package_scope}: approve them on the tablet")
     await controller.configure()
     tools = [synchronous(t) for t in build_tools(controller)]
     guide = open(os.path.join(AGENT_DIR, "a11y", "guides", f"{controller.platform}.md")).read()
@@ -101,6 +112,8 @@ async def main() -> None:
                 else:
                     await controller.first_observation()
                     screen = annotate.tree_text(controller.pending_observation, labels)
+                if controller.consent_note:
+                    screen = f"{screen}\n{controller.consent_note}"
                 reply = await s.ask(f"{task}\n\n{guide}\n\nCurrent screen:\n{screen}")
                 emit(f"agent> {reply}")
                 emit(f"[task] {time.time() - t:.1f} s")

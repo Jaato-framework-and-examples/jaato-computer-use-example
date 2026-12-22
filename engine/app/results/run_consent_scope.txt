@@ -1,0 +1,19 @@
+# Consent timing and a pinned scope (lottery task; &scope=com.sec.android.app.launcher,com.android.chrome).
+# The device now says which apps await the operator's consent (configure's 'pending') and sends a 'consent' event
+# with the decision; the controller waits for it before observing. Pinned scope: no follow-the-foreground.
+
+[device] waiting for the accessibility service (Settings > Accessibility > Mali engine device control)
+[device] pinned scope ['com.sec.android.app.launcher', 'com.android.chrome']: approve them on the tablet
+[device] connected (android; scope ['com.sec.android.app.launcher', 'com.android.chrome']; approval risky; 11 tools)
+you> Open Chrome and find out which number won the prize today in the national lottery of Spain.
+[+ 18.57s] [model 1] 17.66s: prompt 2377 (0 reused) read 15.30s, 24 new in 2.35s: '<tool_call>\n{"name": "t_58c23298", "arguments": {}}\n</tool_call><|im_end|>'
+[+ 18.64s] [tool] screen_observe  0.04s
+[+ 27.20s] [model 2]  8.54s: prompt 2971 (2304 reused) read 5.50s, 29 new in 3.03s: '<tool_call>\n{"name": "t_41307201", "arguments": {"ref": 14}}\n</tool_call><|im_en'
+[+ 27.34s] [tool] screen_tap  0.14s
+[+ 35.85s] [model 3]  8.48s: prompt 3596 (2944 reused) read 5.95s, 23 new in 2.52s: '<tool_call>\n{"name": "t_0498af69", "arguments": {}}\n</tool_call><|im_end|>'
+[+ 40.93s] [tool] screen_wait  5.07s
+[error] ValueError: mali_g720: prompt 4212 + 256 new tokens exceed the engine's context of 4096
+
+The agent waited for the operator's approval of both apps at startup, then worked only within them (no prompts
+during the task); screens took ~600 tokens each in the compact format, and the third pushed the prompt over 4096
+(every screen stays in the turn's history until jaato #2796 allows one step per turn with GC).

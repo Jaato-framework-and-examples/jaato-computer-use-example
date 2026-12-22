@@ -105,10 +105,19 @@ class DeviceSession:
         return _py(data) or {}
 
     async def configure(self, settle: SettleConfig, package_scope: List[str],
-                        screenshot_defaults: dict, redaction: dict) -> None:
-        await self.request("configure", configure_args(
+                        screenshot_defaults: dict, redaction: dict) -> List[str]:
+        """Returns the apps whose consent is pending (the operator is being asked)."""
+        data = await self.request("configure", configure_args(
             settle, package_scope, screenshot_defaults, redaction,
             observe_shell=(self.platform == "windows")))
+        return list(data.get("pending", []))
+
+    async def await_consent(self, timeout: float) -> Optional[dict]:
+        """The operator's decision ({decision: allow|deny, scope}), or None if none came in time."""
+        try:
+            return _py(await js.deviceWaitEvent("consent", int(timeout * 1000)))
+        except JsException:
+            return None
 
     async def observe(self, screenshot: bool = False,
                       screenshot_params: Optional[dict] = None) -> Observation:

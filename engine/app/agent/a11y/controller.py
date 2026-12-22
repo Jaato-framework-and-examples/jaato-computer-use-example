@@ -73,6 +73,9 @@ class Controller:
         self._tuner = SettleTuner(self._settle)
 
         self.pending_observation: Optional[Observation] = None
+        # (Mali engine app) the operator's refusal of an app, said to the model; consent wait bound
+        self.consent_note: Optional[str] = None
+        self.consent_timeout_s: float = 120.0
         self._acted_this_turn = False
         self.done = False
         self.done_summary = ""
@@ -84,8 +87,9 @@ class Controller:
     async def configure(self) -> None:
         """Push the initial session policy (01 §5.1). With a non-empty scope the
         device starts observing/acting; an empty scope keeps it fail-closed."""
-        await self._session.configure(
+        pending = await self._session.configure(
             self._settle, self._scope, self._shot_defaults, self._redaction)
+        await self._await_consent(pending)
 
     async def first_observation(self) -> Observation:
         return await self._observe_and_follow()
@@ -171,9 +175,27 @@ class Controller:
         self._scope = [pkg]
         self._settle = session_default(pkg)
         self._tuner = SettleTuner(self._settle)
-        await self._session.configure(
+        pending = await self._session.configure(
             self._settle, self._scope, self._shot_defaults, self._redaction)
         log.info("followed foreground -> re-scoped to %s", pkg)
+        await self._await_consent(pending)
+
+    async def _await_consent(self, pending: List[str]) -> None:
+        """(Mali engine app) The device is asking the operator about ``pending`` apps: wait for the
+        answer before observing, so the model never reads an app that is merely not approved YET.
+        A denial (or no answer in time) is said in ``consent_note``, which the next tool result
+        carries; an approval clears it."""
+        if not pending:
+            return
+        decision = await self._session.await_consent(self.consent_timeout_s)
+        if decision is None:
+            self.consent_note = (f"The operator did not answer whether you may use {', '.join(pending)}; "
+                                 "it is not available to you.")
+        elif decision.get("decision") != "allow":
+            self.consent_note = (f"The operator did not allow you to use {', '.join(pending)}. Do not try "
+                                 "to use it another way; say so and ask how to proceed.")
+        else:
+            self.consent_note = None
 
     async def _observe_and_follow(self) -> Observation:
         """Observe (following the foreground), recovering from a dropped device.

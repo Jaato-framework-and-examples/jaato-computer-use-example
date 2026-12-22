@@ -35,6 +35,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.put
 
 /**
@@ -116,6 +118,15 @@ class CommandRouter(
         session.setScope(effective.toList())
         consentPromptActive = false
         dismissConsent()
+        consentEvent("allow", effective)
+    }
+
+    /** (Mali engine app) the operator's decision, as an event the controller waits for. */
+    private fun consentEvent(decision: String, scope: Set<String>) {
+        ws.sendText(deviceEvent("consent", buildJsonObject {
+            put("decision", decision)
+            put("scope", buildJsonArray { scope.sorted().forEach { add(it) } })
+        }).encode())
     }
 
     /** Operator denied a pending widening: the packages stay out; a later configure re-prompts. */
@@ -123,6 +134,7 @@ class CommandRouter(
         if (consent.deny(generation)) {
             consentPromptActive = false
             dismissConsent()
+            consentEvent("deny", consent.effective())
         }
     }
 
@@ -195,6 +207,7 @@ class CommandRouter(
         // wire code. Only this top-level packageScope (the content/act/clock boundary) is gated;
         // SettleConfig.packageScope is timing-only (exposes neither tree content nor actions), so
         // it is left exactly as the daemon set it.
+        var pendingConsent: Set<String> = emptySet()
         val effectiveArgs = if (args.packageScope != null) {
             // (Mali engine app) The controller lives in this same app: its own package (the page,
             // the control bar, the consent and approval cards) is never in scope, whatever is
@@ -203,6 +216,7 @@ class CommandRouter(
             if (outcome.needsConsent) {
                 requestConsent(outcome.pending, outcome.generation)
                 consentPromptActive = true
+                pendingConsent = outcome.pending
             } else if (consentPromptActive) {
                 // A re-configure that no longer widens (e.g. the daemon narrowed) makes a live
                 // prompt moot — take it down and re-enable actuation.
@@ -216,7 +230,12 @@ class CommandRouter(
         val cfg = session.apply(effectiveArgs)
         settle.applySession(cfg.settle)
         onConfigApplied(cfg)
-        return okRes(req.id, buildJsonObject { put("applied", true) })
+        // (Mali engine app) say which apps wait for the operator's answer, so the controller waits
+        // for the `consent` event instead of reading an app that is not in scope yet
+        return okRes(req.id, buildJsonObject {
+            put("applied", true)
+            put("pending", buildJsonArray { pendingConsent.sorted().forEach { add(it) } })
+        })
     }
 
     private fun observe(req: Req): Res {
