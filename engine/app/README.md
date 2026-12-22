@@ -34,8 +34,7 @@ ANDROID_NDK=... ./build.sh                            # local.properties: sdk.di
 WEIGHTS=/data/local/tmp/q8real SPIKE_BUILD=<jaato>/examples/wasm_spike/build \
   TOKENIZER=<Qwen2.5>/tokenizer.json PROMPT_IDS=<gen_check.py encode output> ./deploy.sh
 adb shell svc power stayon usb                        # screen on while plugged in (see below)
-adb shell am force-stop com.jaato.maliengine
-adb shell am start -n com.jaato.maliengine/.MainActivity [--es page jaato.html]
+adb shell am start -n com.jaato.maliengine/.MainActivity --es page jaato.html   # also while running
 adb logcat -s MaliEngine                              # page console lines
 ```
 
@@ -71,7 +70,10 @@ adb logcat -s MaliEngine                              # page console lines
   app pads a container by the system-bar insets, and has no title bar.
 - `am start -S` right after `adb install -r` can deliver the intent to the
   still-running old activity ("intent has been delivered to currently running
-  top-most instance") instead of restarting it: `am force-stop` first.
+  top-most instance") instead of restarting it. The app now loads the requested page in
+  its running WebView (`onNewIntent`). **Do not force-stop it**: a force-stop unbinds its
+  accessibility service, which the system does not rebind until the user switches it off and
+  on again (observed: the setting still listed it, `dumpsys accessibility` showed it unbound).
 - **Another app in front freezes the app unless it runs a foreground service**
   (`results/run_background.txt`). Without one, Android froze the process
   (`ActivityManager: freezing …`, then Samsung's `FreecessController: FZ`)
@@ -90,4 +92,9 @@ adb logcat -s MaliEngine                              # page console lines
   control the device. The service must be enabled by the user under Accessibility ("Mali
   engine device control"); the protocol's fail-closed scope and the consent gate (every app
   must be approved on the device) are unchanged.
+- **The channel works** (`results/run_device_probe.txt`): the service's `hello` reaches the
+  page's worker when the service binds; a `ping` round trip (worker, page, Java, Kotlin
+  service and back) takes 9.8 ms; `windows` reports the apps on screen (metadata only); an
+  `observe` with no app approved returns no nodes (fail-closed); `window_changed` events
+  arrive unprompted.
 

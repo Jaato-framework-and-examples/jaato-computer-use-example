@@ -1,0 +1,10 @@
+# web/device.html: the page's worker <-> android-bridge's accessibility service (copied into the app) over the in-app LocalChannel.
+# The service was bound after it was switched off and on (a force-stop had unbound it); 'hello in' includes that wait. deviceId redacted.
+worker: connecting (waits until the accessibility service is enabled and CONNECT is on)
+event hello: {"pv":1,"platform":"android","deviceId":"<redacted>","androidSdk":37,"capabilities":{"takeScreenshot":true,"canPerformGestures":true,"reportViewIds":true,"retrieveInteractive
+hello in 77756 ms: platform android, sdk 37, capabilities {"takeScreenshot":true,"canPerformGestures":true,"reportViewIds":true,"retrieveInteractiveWindows":true}, screen {"width":2960,"height":1848,"density":1.75}
+ping round trip 9.8 ms: {"t":1797974321720}
+windows (metadata only): {"foregroundPkg":"com.android.settings","launcherPkg":"com.sec.android.app.launcher","windows":[{"pkg":"com.sec.android.app.launcher","type":"system","focused":false,"layer":3},{"pkg":"com.android.systemui","type":"system","focused":false,"layer":2},{"pkg":"com.android.systemui","title":" ","type":"
+observe with no package in scope: {"snapshotVersion":0,"screen":{"width":2960,"height":1848,"density":1.75},"nodes":[]}
+worker: done
+event window_changed: {"pkg":"com.android.settings","activity":"com.android.settings/com.android.settings.SubSettings","snapshotVersion":0}

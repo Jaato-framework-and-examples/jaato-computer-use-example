@@ -44,8 +44,7 @@ python3 -c "import json,sys,array; a=array.array('i'); a.frombytes(open(sys.argv
 assert a[0]==len(a)-1; json.dump(list(a[1:]),open('build/probe_ids.json','w'))" "$PROMPT_IDS"
 
 adb install -r build/maliengine.apk
-adb shell am start -S -W -n $PKG/.MainActivity >/dev/null   # creates web/ and q8real/
-adb shell am force-stop $PKG
+adb shell am start -W -n $PKG/.MainActivity >/dev/null   # creates web/ and q8real/
 adb push web/. $F/web/
 adb shell "mkdir -p $F/web/pyodide $F/web/models"
 adb push build/probe_ids.json build/jaato_files.json build/plugin/"$WHEEL" "$SPIKE_BUILD"/bundle.zip "$SPIKE_BUILD"/shims.zip $F/web/
@@ -54,5 +53,6 @@ adb push "$PDIR"/. $F/web/pyodide/
 adb shell "[ -f $F/q8real/head.bin ] || cp $WEIGHTS/* $F/q8real/; chmod a+r $F/q8real/*"
 # open the folders adb created under web/ to the app (web/ itself is the app's)
 adb shell "find $F/web -mindepth 1 -type d -exec chmod 777 {} +"
-echo "deployed. Probe: adb shell am start -S -n $PKG/.MainActivity; jaato: add --es page jaato.html"
-echo "(keep the screen on: adb shell svc power stayon usb; stop before start: adb shell am force-stop $PKG)"
+echo "deployed. Open a page: adb shell am start -n $PKG/.MainActivity --es page <index|jaato|device|bg>.html"
+echo "(keep the screen on: adb shell svc power stayon usb. Do not force-stop the app: that unbinds its"
+echo " accessibility service until it is switched off and on again in Settings.)"

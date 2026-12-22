@@ -124,6 +124,18 @@ public class MainActivity extends Activity {
     web.loadUrl(ORIGIN + (page != null ? page : "index.html"));
   }
 
+  /**
+   * A launch while running (`am start ... --es page x.html`) loads that page in the running WebView:
+   * the process, and the accessibility service it hosts, stay up. (A force-stop would unbind the
+   * service until the user switches it off and on again.)
+   */
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    String page = intent.getStringExtra("page");
+    if (page != null) web.loadUrl(ORIGIN + page);
+  }
+
   @Override
   protected void onDestroy() {
     LocalChannel.detachPage(pageLink, "page_closed");
