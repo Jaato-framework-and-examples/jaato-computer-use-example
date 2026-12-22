@@ -16,4 +16,6 @@ you> What screen is this, and which options does it show?
 [+ 43.41s] [tool] screen_tap  0.94s
 [error] PayloadExceedsContextError: Payload of 3894 prompt tokens + max_tokens=256 = 4150 would exceed context_limit=4096. GC has nothing droppable. Reduce max_tokens, switch to a larger-window model, or trim the agent profile (system_instructions, tools, body
 The first observation came before the operator approved Settings (empty screen); the model then opened Recents, the Home
-screen, and tapped Spotify (unrequested; Spotify stayed out of scope, nothing played), and the task overflowed the context.
+screen, and tapped Spotify (unrequested). The operator approved Spotify when the device asked, so it entered the scope;
+the tap's result (Spotify's screen) overflowed the context, so the next model call was refused and the model never read it
+or acted inside Spotify (nothing played). The approval lasts until the scope narrows (next task) or Revoke app access.
