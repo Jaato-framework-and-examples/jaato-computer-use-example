@@ -16,19 +16,19 @@ provider's `complete()` must. Next step: the jaato provider plugin on top of
 | File | What it is |
 |---|---|
 | `jni/engine_jni.c` | `Engine.nativeOpen` / `nativeGenerate` over `engine.h`; the engine's log goes to `files/engine.log` |
-| `src/.../Engine.java`, `MainActivity.java` | WebView serving `files/web/` at `https://appassets.androidplatform.net/`; the `MaliEngine` JavaScript interface (`open`, `generate`), one engine thread, token callbacks back to the page |
+| `app/src/main/java/.../Engine.java`, `MainActivity.java` | WebView serving `files/web/` at `https://appassets.androidplatform.net/`; the `MaliEngine` JavaScript interface (`open`, `generate`), one engine thread, token callbacks back to the page |
 | `web/engine_bridge.js` | page side: relays the worker's requests to `MaliEngine` and its callbacks back |
 | `web/engine_client.js` | worker side: `engineOpen()`, `engineGenerate(ids, maxNew, stop, onToken)` as promises |
 | `web/index.html`, `probe_worker.js` | the probe: Pyodide in a worker, a synchronous Python function blocking on the engine with `pyodide.ffi.run_sync` |
 | `web/jaato.html`, `jaato_worker.js`, `jaato_session.py` | a real jaato session in the worker (the WASM spike's bundle), its model the engine through `../jaato-provider-mali-g720` |
 | `web/bg.html`, `bg_worker.js` | background probe: worker ticks and back-to-back engine generations while another app is in front |
-| `src/.../EngineForegroundService.java` | keeps the process from being frozen while another app is in front |
-| `build.sh` | APK without Gradle: NDK clang, javac, d8, aapt2, zipalign, apksigner (debug key) |
+| `app/src/main/java/.../EngineForegroundService.java` | keeps the process from being frozen while another app is in front |
+| `build.sh`, `build.gradle.kts`, `app/build.gradle.kts` | the engine library with the NDK into `app/src/main/jniLibs`, then the APK with Gradle (android-bridge's build: AGP 8.7.3, Kotlin 2.0.21; debug key) |
 | `deploy.sh` | installs the APK, fills `files/web` (plus Pyodide 0.28.3) and `files/q8real` (weights from `export_q8.py`) |
 
 ```bash
 (cd ../bench && ANDROID_NDK=... ./build.sh)          # shaders first
-ANDROID_NDK=... ANDROID_SDK=... ./build.sh
+ANDROID_NDK=... ./build.sh                            # local.properties: sdk.dir
 WEIGHTS=/data/local/tmp/q8real SPIKE_BUILD=<jaato>/examples/wasm_spike/build \
   TOKENIZER=<Qwen2.5>/tokenizer.json PROMPT_IDS=<gen_check.py encode output> ./deploy.sh
 adb shell svc power stayon usb                        # screen on while plugged in (see below)
