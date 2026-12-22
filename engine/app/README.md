@@ -130,4 +130,9 @@ adb logcat -s MaliEngine                              # page console lines
   of the app's life a call reads only its new tokens: 0.9-2.8 s instead of 13-18 s. The greeting
   task took 31.8 s instead of 88 s, with the same model calls and reply; `layer_vk reuse` checks
   that a prompt read with reuse gives the same tokens as read whole.
+- **Where a task's time goes** (`results/run_task_timing.txt`, the greeting, 31.9 s): model calls
+  20.6 s (prompt reading 7.2, generation 13.4); the two waits the model chose 10.2 s, each the
+  settle detector's full 5 s hard timeout (it measures quiet from the first in-scope event, and
+  with the app itself in front none arrives); every other device request 10-60 ms; jaato under
+  1 s in all. The bridge and jaato cost next to nothing: the time is the model's and its choices.
 
