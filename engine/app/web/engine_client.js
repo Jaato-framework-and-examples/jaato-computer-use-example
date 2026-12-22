@@ -8,7 +8,7 @@ addEventListener('message', (e) => {
   const m = e.data;
   if (m.engine === 'opened') {
     const p = engineOpening; engineOpening = null;
-    m.ok ? p.resolve(m.ms) : p.reject(new Error('engine failed to open'));
+    m.ok ? p.resolve({ms: m.ms, ctx: m.ctx}) : p.reject(new Error('engine failed to open'));
   } else if (m.engine === 'token') {
     const p = enginePending.get(m.req);
     p.tokens.push(m.token);
@@ -19,7 +19,8 @@ addEventListener('message', (e) => {
     else p.resolve({tokens: p.tokens, promptMs: m.st[1], genMs: m.st[2], stepGpuMs: m.st[3]});
   }
 });
-// Loads the weights; resolves to the time it took (ms).
+// Loads the weights (the app does it once; later calls answer at once);
+// resolves to {ms, ctx}: the time it took and the engine's context size (tokens).
 function engineOpen() {
   return new Promise((resolve, reject) => { engineOpening = {resolve, reject}; postMessage({engine: 'open'}); });
 }

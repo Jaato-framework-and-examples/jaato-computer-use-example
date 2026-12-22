@@ -1,4 +1,4 @@
-package com.jaato.tabletengine;
+package com.jaato.maliengine;
 
 import android.app.Activity;
 import android.os.Bundle;
@@ -27,13 +27,13 @@ import java.util.concurrent.Executors;
 /**
  * A WebView whose page is served from this app's files directory (files/web, pushed with adb) at
  * https://appassets.androidplatform.net/, cross-origin isolated (COOP + COEP) so the page can use
- * SharedArrayBuffer. The page reaches the GPU engine through the TabletEngine JavaScript interface:
+ * SharedArrayBuffer. The page reaches the GPU engine through the MaliEngine JavaScript interface:
  * open() loads the weights (files/q8real), generate() runs on one background thread and calls back
  * engineToken(req, token) for every token and engineDone(req, stats) at the end, on the page's main
  * thread; the page passes them on to its worker through a SharedArrayBuffer.
  */
 public class MainActivity extends Activity {
-  static final String TAG = "TabletEngine";
+  static final String TAG = "MaliEngine";
   static final String ORIGIN = "https://appassets.androidplatform.net/";
   static final int CTX = 4096;  // KV cache positions: prompt + new tokens
 
@@ -80,7 +80,7 @@ public class MainActivity extends Activity {
         }
       }
     });
-    web.addJavascriptInterface(new Bridge(), "TabletEngine");
+    web.addJavascriptInterface(new Bridge(), "MaliEngine");
     // targetSdk 35 draws edge to edge, and a WebView ignores its own padding: pad a container
     // by the system bars instead, so the page starts below the status bar
     FrameLayout root = new FrameLayout(this);
@@ -109,12 +109,18 @@ public class MainActivity extends Activity {
   }
 
   final class Bridge {
+    private boolean opened;  // touched on the engine thread only
+
+    /** Loads the weights the first time; later calls answer at once. Reports the context size too. */
     @JavascriptInterface
     public void open() {
       engineThread.execute(() -> {
         long t0 = System.nanoTime();
-        int r = Engine.nativeOpen(new File(files, "q8real").getPath(), new File(files, "engine.log").getPath(), CTX);
-        js("engineOpened(" + r + "," + (System.nanoTime() - t0) / 1e6 + ")");
+        if (!opened) {
+          int r = Engine.nativeOpen(new File(files, "q8real").getPath(), new File(files, "engine.log").getPath(), CTX);
+          opened = r == 0;
+        }
+        js("engineOpened(" + (opened ? 0 : 1) + "," + (System.nanoTime() - t0) / 1e6 + "," + CTX + ")");
       });
     }
 

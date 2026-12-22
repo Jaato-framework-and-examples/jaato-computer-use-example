@@ -1,6 +1,6 @@
-# Tablet engine app (Android)
+# Mali engine app (Android)
 
-The GPU engine (`../bench/layer_vk.c`, built as `libtabletengine.so` with
+The GPU engine (`../bench/layer_vk.c`, built as `libmaliengine.so` with
 `-DENGINE_LIB`, interface in `../bench/engine.h`) inside an app whose WebView
 runs Python (Pyodide) that calls it **synchronously**, the way a jaato model
 provider's `complete()` must. Next step: the jaato provider plugin on top of
@@ -8,7 +8,7 @@ provider's `complete()` must. Next step: the jaato provider plugin on top of
 
 ```
  Pyodide worker                     page (main thread)              app (Java, JNI)          GPU
- run_sync(engineGenerate(ids)) ─postMessage─► TabletEngine.generate ─► engine thread ─► engine_generate
+ run_sync(engineGenerate(ids)) ─postMessage─► MaliEngine.generate ─► engine thread ─► engine_generate
    (JSPI: the Python stack        ◄─postMessage─ engineToken/Done ◄─ evaluateJavascript ◄─ per-token callback
     suspends until it resolves)
 ```
@@ -16,20 +16,23 @@ provider's `complete()` must. Next step: the jaato provider plugin on top of
 | File | What it is |
 |---|---|
 | `jni/engine_jni.c` | `Engine.nativeOpen` / `nativeGenerate` over `engine.h`; the engine's log goes to `files/engine.log` |
-| `src/.../Engine.java`, `MainActivity.java` | WebView serving `files/web/` at `https://appassets.androidplatform.net/`; the `TabletEngine` JavaScript interface (`open`, `generate`), one engine thread, token callbacks back to the page |
-| `web/engine_bridge.js` | page side: relays the worker's requests to `TabletEngine` and its callbacks back |
+| `src/.../Engine.java`, `MainActivity.java` | WebView serving `files/web/` at `https://appassets.androidplatform.net/`; the `MaliEngine` JavaScript interface (`open`, `generate`), one engine thread, token callbacks back to the page |
+| `web/engine_bridge.js` | page side: relays the worker's requests to `MaliEngine` and its callbacks back |
 | `web/engine_client.js` | worker side: `engineOpen()`, `engineGenerate(ids, maxNew, stop, onToken)` as promises |
 | `web/index.html`, `probe_worker.js` | the probe: Pyodide in a worker, a synchronous Python function blocking on the engine with `pyodide.ffi.run_sync` |
+| `web/jaato.html`, `jaato_worker.js`, `jaato_session.py` | a real jaato session in the worker (the WASM spike's bundle), its model the engine through `../jaato-provider-mali-g720` |
 | `build.sh` | APK without Gradle: NDK clang, javac, d8, aapt2, zipalign, apksigner (debug key) |
 | `deploy.sh` | installs the APK, fills `files/web` (plus Pyodide 0.28.3) and `files/q8real` (weights from `export_q8.py`) |
 
 ```bash
 (cd ../bench && ANDROID_NDK=... ./build.sh)          # shaders first
 ANDROID_NDK=... ANDROID_SDK=... ./build.sh
-PROMPT_IDS=<gen_check.py encode output> WEIGHTS=/data/local/tmp/q8real ./deploy.sh
+WEIGHTS=/data/local/tmp/q8real SPIKE_BUILD=<jaato>/examples/wasm_spike/build \
+  TOKENIZER=<Qwen2.5>/tokenizer.json PROMPT_IDS=<gen_check.py encode output> ./deploy.sh
 adb shell svc power stayon usb                        # screen on while plugged in (see below)
-adb shell am start -S -n com.jaato.tabletengine/.MainActivity
-adb logcat -s TabletEngine                            # page console lines
+adb shell am force-stop com.jaato.maliengine
+adb shell am start -n com.jaato.maliengine/.MainActivity [--es page jaato.html]
+adb logcat -s MaliEngine                              # page console lines
 ```
 
 ## Findings (`results/run_jspi_probe.txt`)
@@ -56,7 +59,7 @@ adb logcat -s TabletEngine                            # page console lines
   `-rw-rw-rw-`). `deploy.sh` does both.
 - **With the screen off nothing runs**: logcat showed the activity stopped and
   Samsung's process freezer freezing the app (`FreecessController: FZ`).
-- **16 KB pages**: Android 17 warned that `libtabletengine.so` was not 16 KB
+- **16 KB pages**: Android 17 warned that `libmaliengine.so` was not 16 KB
   aligned (NDK 27 links for 4 KB); linked with `-Wl,-z,max-page-size=16384`
   its LOAD segments are 0x4000-aligned and the warning is gone.
 - **Edge to edge** (targetSdk 35): the page started under the status and title

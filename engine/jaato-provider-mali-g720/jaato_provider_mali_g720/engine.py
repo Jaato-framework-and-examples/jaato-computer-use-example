@@ -1,0 +1,24 @@
+"""The GPU engine as seen from the Pyodide worker: synchronous calls over the
+worker's promise API (engine/app/web/engine_client.js), blocked on with
+pyodide.ffi.run_sync. The calling stack must have been entered through
+runPythonAsync (JSPI)."""
+from typing import List, Tuple
+
+import js
+from pyodide.ffi import run_sync, to_js
+
+_ctx = None  # the engine's context size, once open
+
+
+def open_engine() -> int:
+    """Loads the weights once per page; returns the engine's context size (tokens)."""
+    global _ctx
+    if _ctx is None:
+        _ctx = int(run_sync(js.engineOpen()).ctx)
+    return _ctx
+
+
+def generate(ids: List[int], max_new: int, stop: List[int]) -> Tuple[List[int], float, float]:
+    """Greedy generation after ids; returns (new tokens, prompt ms, generation ms)."""
+    r = run_sync(js.engineGenerate(to_js(ids), max_new, to_js(stop)))
+    return [int(t) for t in r.tokens], float(r.promptMs), float(r.genMs)

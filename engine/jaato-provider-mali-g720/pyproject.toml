@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jaato-provider-mali-g720"
+version = "0.1.0"
+description = "jaato model provider: Qwen2.5-3B-Instruct (8-bit) on the Mali-G720 GPU through Vulkan, inside an Android app's Pyodide WebView"
+requires-python = ">=3.12"
+dependencies = ["tiktoken"]  # jaato-server and jaato-sdk come from the host bundle
+
+[project.entry-points."jaato.model_providers"]
+mali_g720 = "jaato_provider_mali_g720:create_provider"
+
+[tool.setuptools]
+packages = ["jaato_provider_mali_g720"]

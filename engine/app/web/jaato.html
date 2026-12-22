@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>jaato on the Mali-G720</title>
+<pre id="log" style="white-space: pre-wrap; word-break: break-word">starting
+</pre>
+<script src="engine_bridge.js"></script>
+<script>
+// A real jaato session in a Pyodide worker, its model the GPU engine through
+// the mali_g720 provider plugin (jaato-provider-mali-g720).
+const out = document.getElementById('log');
+function log(s) { out.textContent += s + '\n'; console.log(s); }
+const w = new Worker('jaato_worker.js');
+w.addEventListener('message', (e) => { if (e.data.log) log(e.data.log); });
+attachEngine(w);
+</script>

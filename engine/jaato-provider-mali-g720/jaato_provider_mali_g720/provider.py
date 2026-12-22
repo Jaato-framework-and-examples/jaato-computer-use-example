@@ -1,0 +1,254 @@
+"""MaliG720Provider: jaato's model provider contract over the GPU engine.
+
+Derived from jaato's echo provider (lifecycle, history serialization and
+capability methods); ``complete()`` runs Qwen2.5-3B-Instruct on the engine.
+
+Configuration (``ProviderConfig.extra``, the profile's ``plugin_configs.mali_g720``):
+    tokenizer:       path of Qwen2.5's tokenizer.json in the Pyodide file system
+    max_new_tokens:  the most tokens one completion may generate
+Both are required. The context size is the engine's own (the app sets it).
+"""
+
+import json
+import logging
+from typing import Any, Dict, List, Optional, Set
+
+from jaato_server.shared.plugins.model_provider.base import ModalityCapabilityMixin, ProviderConfig
+from jaato_sdk.plugins.model_provider.types import (
+    CancelToken,
+    FinishReason,
+    FunctionCall,
+    Message,
+    Part,
+    ProviderResponse,
+    Role,
+    ThinkingConfig,
+    TokenUsage,
+    ToolResult,
+    ToolSchema,
+    TurnResult,
+)
+
+from . import chat, engine
+from .tokenizer import QwenTokenizer
+
+logger = logging.getLogger(__name__)
+
+# The one model the engine runs (export_q8.py's format of Qwen2.5-3B-Instruct).
+MODEL = "qwen2.5-3b-instruct-q8"
+
+
+# ==================== History serialization ====================
+# Standard Message JSON round-trip,.
+# (Copied from jaato's echo provider.)
+
+def _serialize_message(message: Message) -> Dict[str, Any]:
+    """Serialize a Message to a JSON-safe dict (text / call / response parts)."""
+    parts: List[Dict[str, Any]] = []
+    for part in message.parts:
+        if part.text is not None:
+            parts.append({"type": "text", "text": part.text})
+        elif part.function_call is not None:
+            fc = part.function_call
+            parts.append({
+                "type": "function_call",
+                "id": fc.id,
+                "name": fc.name,
+                "args": fc.args,
+            })
+        elif part.function_response is not None:
+            fr = part.function_response
+            parts.append({
+                "type": "function_response",
+                "call_id": fr.call_id,
+                "name": fr.name,
+                "result": fr.result,
+                "is_error": fr.is_error,
+            })
+    return {"role": message.role.value, "parts": parts}
+
+
+def _deserialize_message(data: Dict[str, Any]) -> Message:
+    """Deserialize a dict produced by :func:`_serialize_message` to a Message."""
+    parts: List[Part] = []
+    for p in data.get("parts", []):
+        ptype = p.get("type")
+        if ptype == "text":
+            parts.append(Part(text=p["text"]))
+        elif ptype == "function_call":
+            parts.append(Part(function_call=FunctionCall(
+                id=p.get("id", ""),
+                name=p["name"],
+                args=p.get("args", {}),
+            )))
+        elif ptype == "function_response":
+            parts.append(Part(function_response=ToolResult(
+                call_id=p.get("call_id", ""),
+                name=p.get("name", ""),
+                result=p.get("result"),
+                is_error=p.get("is_error", False),
+            )))
+    return Message(role=Role(data["role"]), parts=parts)
+
+
+class MaliG720Provider(ModalityCapabilityMixin):
+    """Qwen2.5-3B-Instruct (8-bit) on the Mali-G720 GPU engine, greedy decoding."""
+
+    def __init__(self):
+        self._model_name: Optional[str] = None
+        self._connected = False
+        self._tok: Optional[QwenTokenizer] = None
+        self._max_new: Optional[int] = None
+        self._ctx: Optional[int] = None
+        self._stop: List[int] = []
+        self._last_usage = TokenUsage(reported=False)
+
+    @property
+    def name(self) -> str:
+        return "mali_g720"
+
+    # ==================== Lifecycle ====================
+
+    def initialize(self, config: Optional[ProviderConfig] = None) -> None:
+        """Reads ``tokenizer`` and ``max_new_tokens`` from ``config.extra`` (both required)."""
+        extra = (config or ProviderConfig()).extra
+        missing = [k for k in ("tokenizer", "max_new_tokens") if k not in extra]
+        if missing:
+            raise ValueError(f"mali_g720: plugin_configs.mali_g720 needs {missing}")
+        self._tok = QwenTokenizer(extra["tokenizer"])
+        self._max_new = int(extra["max_new_tokens"])
+        self._stop = [self._tok.special["<|im_end|>"], self._tok.special["<|endoftext|>"]]
+
+    def verify_auth(self, allow_interactive: bool = False, on_message=None,
+                    config: Optional[ProviderConfig] = None) -> bool:
+        """No credentials: the model runs on this device."""
+        return True
+
+    def shutdown(self) -> None:
+        self._connected = False
+
+    def get_auth_info(self) -> str:
+        return "none (on-device GPU engine)"
+
+    # ==================== Connection ====================
+
+    def connect(self, model: str, *, skip_model_test: bool = False) -> None:
+        """Opens the engine (loads the weights once per page)."""
+        if model != MODEL:
+            raise ValueError(f"mali_g720: the engine runs {MODEL!r}, not {model!r}")
+        self._ctx = engine.open_engine()
+        self._model_name = model
+        self._connected = True
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected
+
+    @property
+    def model_name(self) -> Optional[str]:
+        return self._model_name
+
+    def list_models(self, prefix: Optional[str] = None) -> List[str]:
+        return [m for m in [MODEL] if not prefix or m.startswith(prefix)]
+
+    # ==================== Completion ====================
+
+    def complete(
+        self,
+        messages: List[Message],
+        system_instruction: Optional[str] = None,
+        tools: Optional[List[ToolSchema]] = None,
+        *,
+        response_schema: Optional[Dict[str, Any]] = None,
+        cancel_token: Optional[CancelToken] = None,
+        on_chunk=None,
+        on_usage_update=None,
+        on_function_call=None,
+        on_thinking=None,
+        tool_choice: Optional[Dict[str, Any]] = None,
+    ) -> TurnResult:
+        """Renders the conversation with Qwen's chat template and generates greedily."""
+        if tools:
+            raise NotImplementedError(f"mali_g720: tool calls are not implemented yet ({len(tools)} tools passed)")
+        if response_schema:
+            raise NotImplementedError("mali_g720: structured output is not supported")
+        turns = []
+        for m in messages:
+            if any(p.function_call or p.function_response for p in m.parts):
+                raise NotImplementedError("mali_g720: tool calls are not implemented yet (tool parts in history)")
+            role = {Role.USER: "user", Role.MODEL: "assistant"}[m.role]
+            turns.append((role, m.text or ""))
+        ids = self._tok.encode(chat.render(system_instruction, turns))
+        if len(ids) + self._max_new > self._ctx:
+            raise ValueError(f"mali_g720: prompt {len(ids)} + {self._max_new} new tokens exceed the engine's "
+                             f"context of {self._ctx}")
+        new, prompt_ms, gen_ms = engine.generate(ids, self._max_new, self._stop)
+        stopped = bool(new) and new[-1] in self._stop
+        text = self._tok.decode(new[:-1] if stopped else new)
+        logger.info("mali_g720: %d prompt tokens in %.0f ms, %d new in %.0f ms", len(ids), prompt_ms, len(new), gen_ms)
+        if on_chunk and text:
+            on_chunk(text)
+        self._last_usage = TokenUsage(prompt_tokens=len(ids), output_tokens=len(new),
+                                      total_tokens=len(ids) + len(new))
+        response = ProviderResponse(parts=[Part.from_text(text)], usage=self._last_usage,
+                                    finish_reason=FinishReason.STOP if stopped else FinishReason.MAX_TOKENS)
+        return TurnResult.from_provider_response(response)
+
+    # ==================== Token Management ====================
+
+    def count_tokens(self, content: str) -> int:
+        """Exact: Qwen's tokenizer."""
+        return len(self._tok.encode(content)) if content else 0
+
+    def get_context_limit(self) -> int:
+        return self._ctx
+
+    def get_max_output_tokens(self) -> int:
+        """The cap every request carries; jaato reserves it out of the context window."""
+        return self._max_new
+
+    def get_token_usage(self) -> TokenUsage:
+        return self._last_usage
+
+    # ==================== Serialization ====================
+
+    def serialize_history(self, history: List[Message]) -> str:
+        return json.dumps([_serialize_message(m) for m in history])
+
+    def deserialize_history(self, data: str) -> List[Message]:
+        return [_deserialize_message(m) for m in json.loads(data)]
+
+    # ==================== Capabilities ====================
+
+    def supports_structured_output(self) -> bool:
+        return False
+
+    def supports_streaming(self) -> bool:
+        return False
+
+    def supports_stop(self) -> bool:
+        return False
+
+    def modalities(self, model: Optional[str] = None) -> Set[str]:
+        return {"text"}
+
+    def set_agent_context(self, agent_type: str = "main", agent_name: Optional[str] = None,
+                          agent_id: str = "main") -> None:
+        return None
+
+    def supports_thinking(self) -> bool:
+        return False
+
+    def set_thinking_config(self, config: ThinkingConfig) -> None:
+        return None
+
+    def classify_error(self, exc: Exception) -> Optional[Dict[str, bool]]:
+        return None
+
+    def get_retry_after(self, exc: Exception) -> Optional[float]:
+        return None
+
+
+def create_provider() -> MaliG720Provider:
+    """Factory for plugin discovery (entry point jaato.model_providers: mali_g720)."""
+    return MaliG720Provider()

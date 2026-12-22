@@ -1,8 +1,8 @@
-package com.jaato.tabletengine;
+package com.jaato.maliengine;
 
-/** The GPU engine (libtabletengine.so): load once, then generate from token ids. One call at a time. */
+/** The GPU engine (libmaliengine.so): load once, then generate from token ids. One call at a time. */
 final class Engine {
-  static { System.loadLibrary("tabletengine"); }
+  static { System.loadLibrary("maliengine"); }
 
   interface TokenSink { void onToken(int token); }
 

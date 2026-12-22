@@ -13,7 +13,7 @@ static void on_token(void *user, int32_t token) {
   (*s->env)->CallVoidMethod(s->env, s->cb, s->on_token, (jint)token);
 }
 
-JNIEXPORT jint JNICALL Java_com_jaato_tabletengine_Engine_nativeOpen(JNIEnv *env, jclass cls, jstring dir, jstring log,
+JNIEXPORT jint JNICALL Java_com_jaato_maliengine_Engine_nativeOpen(JNIEnv *env, jclass cls, jstring dir, jstring log,
                                                                      jint ctx) {
   const char *d = (*env)->GetStringUTFChars(env, dir, NULL), *l = (*env)->GetStringUTFChars(env, log, NULL);
   freopen(l, "a", stdout);
@@ -25,7 +25,7 @@ JNIEXPORT jint JNICALL Java_com_jaato_tabletengine_Engine_nativeOpen(JNIEnv *env
 }
 
 // Returns {new tokens, prompt ms, generation ms, GPU ms per step (median)}; new tokens = -1 over capacity.
-JNIEXPORT jdoubleArray JNICALL Java_com_jaato_tabletengine_Engine_nativeGenerate(JNIEnv *env, jclass cls,
+JNIEXPORT jdoubleArray JNICALL Java_com_jaato_maliengine_Engine_nativeGenerate(JNIEnv *env, jclass cls,
                                                                                  jintArray ids, jint max_new,
                                                                                  jintArray stop, jobject cb) {
   jint n = (*env)->GetArrayLength(env, ids), ns = (*env)->GetArrayLength(env, stop);

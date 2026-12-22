@@ -21,7 +21,7 @@ def generate(ids, max_new):
 
 async def main():
     t = time.time()
-    run_sync(js.engineOpen())
+    run_sync(js.engineOpen()).ms
     print(f"python: engine opened in {time.time() - t:.1f} s (run_sync)")
     ids = list(js.probeIds)
     for run in (1, 2):
