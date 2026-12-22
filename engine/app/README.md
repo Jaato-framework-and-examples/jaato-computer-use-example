@@ -25,6 +25,7 @@ provider's `complete()` must. Next step: the jaato provider plugin on top of
 | `app/src/main/java/.../EngineForegroundService.java` | keeps the process from being frozen while another app is in front |
 | `app/src/main/java/com/jaato/a11ybridge/`, `app/src/test/...`, `app/src/main/res/` | **android-bridge's code, copied in** (from commit 193a6f8; android-bridge itself is untouched): the accessibility service, command router, observe / act / settle / screenshot, consent gate and its 26 unit tests. The WebSocket (`WsClient`) is replaced by `transport/LocalChannel.kt`, an in-app channel to this app's page; `BridgeForegroundService` is not copied (`EngineForegroundService` holds the process); its console screen (`MainActivity`) is not copied either: `MainActivity`'s control bar replaces it (status, Stop / Allow control on the bridge's persisted connect desire, Revoke app access, the overlay grant). `tools/bridge_diff.sh` shows every difference. |
 | `web/device_client.js`, `device.html`, `device_worker.js` | the worker's side of the device channel (android-bridge's protocol as promises), and a probe: hello, ping, windows, an observe with an empty scope |
+| `web/act.html`, `act_worker.js` | a scripted real action, no model: Settings approved, tap the Bluetooth switch with the controller's recovery chain, settle, verify, withdraw the scope |
 | `build.sh`, `build.gradle.kts`, `app/build.gradle.kts` | the engine library with the NDK into `app/src/main/jniLibs`, then the APK with Gradle (android-bridge's build: AGP 8.7.3, Kotlin 2.0.21; debug key) |
 | `deploy.sh` | installs the APK, fills `files/web` (plus Pyodide 0.28.3) and `files/q8real` (weights from `export_q8.py`) |
 
@@ -99,4 +100,12 @@ adb logcat -s MaliEngine                              # page console lines
   service and back) takes 9.8 ms; `windows` reports the apps on screen (metadata only); an
   `observe` with no app approved returns no nodes (fail-closed); `window_changed` events
   arrive unprompted.
+- **A real action works end to end** (`results/run_act_probe.txt`): Settings approved on the
+  tablet (6.6 s), the Bluetooth page observed (86 nodes), the switch tapped, the screen settled
+  (1.3 s), and a fresh observe showed it changed. Real screens needed the controller's whole
+  recovery chain: the page refreshes while scanning (`STALE`, retried by view id), and Samsung's
+  switch does not take clicks itself (`NOT_ACTIONABLE`, tapped by gesture at its centre). The
+  same tap raised a "turn Bluetooth off?" dialog in one run and turned Bluetooth off directly
+  in the next: the agent must observe after every action. (Bluetooth was off for about 10 s
+  in that run and was restored from adb.)
 

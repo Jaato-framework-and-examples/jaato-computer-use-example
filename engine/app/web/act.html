@@ -7,7 +7,8 @@
 <script>
 // A scripted action through the in-app device channel, no model: ask for Settings in scope
 // (the operator approves it on the device), observe, tap the Bluetooth switch, wait for the
-// settle, observe; tap again to restore it, settle, observe; drop Settings from the scope.
+// settle, observe; answer Samsung's "turn Bluetooth off?" dialog with Cancelar (Bluetooth
+// stays on); drop Settings from the scope.
 const out = document.getElementById('log');
 function log(s) { out.textContent += s + '\n'; console.log(s); }
 const w = new Worker('act_worker.js');

@@ -1,0 +1,20 @@
+# web/act.html: a scripted action through the in-app device channel (no model), 2026-12-22.
+# Settings approved on the tablet; observe -> tap the Bluetooth switch -> settle -> observe; scope emptied at the end.
+# Recovery chain from controller/a11y: STALE -> retry by viewId; NOT_ACTIONABLE (CLICK) -> gesture tap at the node's centre.
+# Earlier runs: the same tap first raised Samsung's 'turn Bluetooth off?' dialog (BluetoothOffDialog); in this run it turned
+# Bluetooth off directly (no dialog), so it was off for about 10 s until restored with 'adb shell svc bluetooth enable'.
+
+hello: sdk 37, screen {"width":2960,"height":1848,"density":1.75}
+configure: {"applied":true} - approve Settings on the tablet (notification or overlay)
+event window_changed: {"pkg":"com.jaato.maliengine","activity":"com.jaato.maliengine/com.jaato.maliengine.MainActivity","snapshotVersion":28}
+event window_changed: {"pkg":"com.android.settings","activity":"com.android.settings/com.android.settings.homepage.DeepLinkHomepageActivity","snapshotVersion":33}
+in scope after 6.6 s: com.android.settings com.android.settings/com.android.settings.homepage.DeepLinkHomepageActivity, 86 nodes
+tap: tapping ref 7 Switch text=undefined desc="Activado" viewId=com.android.settings:id/sesl_switchbar_switch flags=[checkable,checked,enabled,visible] (checked: true)
+tap: STALE: ref 7 references version 34, current=36 - retrying once with {viewId: com.android.settings:id/sesl_switchbar_switch}
+tap: CLICK not actionable - gesture tap at (2712, 211)
+tap: act {"resolved":true,"matchedBy":"gesture","settleAwaited":false} in 60 ms
+tap: settled {"reason":"quiet","snapshotVersion":42,"pkg":"com.android.settings","hasBundledScreenshot":false} after 1332 ms
+tap: switch checked true -> false (CHANGED as expected)
+configure (scope emptied, consent retracted): {"applied":true}
+worker: done
+bluetooth_on after the run: 0 -> restored to 1 (svc bluetooth enable)

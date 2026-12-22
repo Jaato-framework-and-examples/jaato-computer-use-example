@@ -20,6 +20,32 @@ function findSwitch(snap) {
   cands.forEach((n) => log('  checkable: ' + describe(n) + (byRef.get(n.parent) ? ` parent text=${JSON.stringify(byRef.get(n.parent).text)}` : '')));
   return cands.find((n) => /bluetooth/i.test(names(n)) || /bluetooth/i.test(names(byRef.get(n.parent) || {}))) || null;
 }
+// Tap a node with controller/a11y's recovery chain: the ref (tightest binding); on STALE (the
+// screen churned) once more by a version-independent selector (controller.py); on
+// NOT_ACTIONABLE for a click (the node does not take ACTION_CLICK itself, e.g. Samsung's
+// switch-bar switch) a gesture tap at the centre of its bounds (grounding.describe_recovery).
+async function clickNode(label, n, version) {
+  const tap = () => {
+    const [l, t, r, b] = n.bounds, x = Math.round((l + r) / 2), y = Math.round((t + b) / 2);
+    log(`${label}: CLICK not actionable - gesture tap at (${x}, ${y})`);
+    return deviceRequest('act', {target: {bounds: n.bounds}, action: 'GESTURE',
+                                 gesture: {type: 'tap', path: [[x, y]], durationMs: 60}});
+  };
+  try {
+    return await deviceRequest('act', {target: {ref: n.ref, snapshotVersion: version}, action: 'CLICK'});
+  } catch (e) {
+    if (e.code === 'NOT_ACTIONABLE') return tap();
+    if (e.code !== 'STALE' || !n.viewId) throw e;
+    log(`${label}: ${e.message} - retrying once with {viewId: ${n.viewId}}`);
+    try {
+      return await deviceRequest('act', {target: {viewId: n.viewId}, action: 'CLICK'});
+    } catch (e2) {
+      if (e2.code === 'NOT_ACTIONABLE') return tap();
+      throw e2;
+    }
+  }
+}
+
 async function tapAndCheck(label, before) {
   const sw = findSwitch(before);
   if (!sw) throw new Error('no Bluetooth switch in the snapshot');
@@ -27,16 +53,7 @@ async function tapAndCheck(label, before) {
   log(`${label}: tapping ${describe(sw)} (checked: ${was})`);
   const t = performance.now();
   const settle = nextSettle(8000);
-  let res;
-  try {
-    res = await deviceRequest('act', {target: {ref: sw.ref, snapshotVersion: before.snapshotVersion}, action: 'CLICK'});
-  } catch (e) {
-    // controller/a11y/controller.py's policy: the screen churned between observe and act, so
-    // retry ONCE with a version-independent selector for the same node (its view id here).
-    if (e.code !== 'STALE' || !sw.viewId) throw e;
-    log(`${label}: ${e.message} - retrying once with {viewId: ${sw.viewId}}`);
-    res = await deviceRequest('act', {target: {viewId: sw.viewId}, action: 'CLICK'});
-  }
+  const res = await clickNode(label, sw, before.snapshotVersion);
   log(`${label}: act ${JSON.stringify(res)} in ${(performance.now() - t).toFixed(0)} ms`);
   const s = await settle;
   log(`${label}: settled ${JSON.stringify(s)} after ${(performance.now() - t).toFixed(0)} ms`);
@@ -46,6 +63,19 @@ async function tapAndCheck(label, before) {
   log(`${label}: switch checked ${was} -> ${now} ${now === !was ? '(CHANGED as expected)' : '(NOT changed)'}`);
   return after;
 }
+// Samsung confirms turning Bluetooth off with a dialog (BluetoothOffDialog: "Cancelar" /
+// "Desactivar"). Answer it with Cancelar, by text: Bluetooth stays on.
+async function cancelDialog(label, snap) {
+  const btn = snap.nodes.find((n) => n.text === 'Cancelar' && n.flags.includes('clickable'));
+  if (!btn) return null;
+  log(`${label}: dialog on screen (${snap.activity}): ` +
+      snap.nodes.filter((n) => n.text).map((n) => JSON.stringify(n.text)).slice(0, 6).join(', '));
+  const settle = nextSettle(8000);
+  log(`${label}: tapping "Cancelar": ${JSON.stringify(await deviceRequest('act', {target: {text: 'Cancelar'}, action: 'CLICK'}))}`);
+  log(`${label}: settled ${JSON.stringify(await settle)}`);
+  return deviceRequest('observe', {includeScreenshot: false});
+}
+
 (async () => {
   const hello = await deviceConnect();
   log(`hello: sdk ${hello.androidSdk}, screen ${JSON.stringify(hello.screen)}`);
@@ -60,10 +90,14 @@ async function tapAndCheck(label, before) {
     if (performance.now() - t0 > 300000) throw new Error('no consent within 5 minutes');
     await sleep(2000);
   }
-  log(`consent given after ${((performance.now() - t0) / 1000).toFixed(1)} s: ${snap.pkg} ${snap.activity}, ${snap.nodes.length} nodes`);
-  snap = await tapAndCheck('tap 1', snap);
-  await sleep(2000);
-  snap = await tapAndCheck('tap 2 (restore)', snap);
+  log(`in scope after ${((performance.now() - t0) / 1000).toFixed(1)} s: ${snap.pkg} ${snap.activity}, ${snap.nodes.length} nodes`);
+  snap = (await cancelDialog('start', snap)) || snap;  // a dialog left from an earlier run
+  snap = await tapAndCheck('tap', snap);
+  const after = await cancelDialog('confirmation', snap);
+  if (after) {
+    const sw = findSwitch(after);
+    log(`after Cancelar: switch checked ${sw ? sw.flags.includes('checked') : null} (Bluetooth stays on)`);
+  }
   log(`configure (scope emptied, consent retracted): ${JSON.stringify(await deviceRequest('configure', {packageScope: []}))}`);
   log('worker: done');
 })().catch((e) => log('[fatal] ' + e.message));
