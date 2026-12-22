@@ -124,4 +124,10 @@ adb logcat -s MaliEngine                              # page console lines
   them by name, which jaato's text-call reader refuses (only offered wire ids count, so markup
   merely quoted cannot run); the persona now names no tool. To "Hello, what can you do?" it
   looked and waited three times before replying (88 s): every call re-reads the whole prompt.
+- **Prompt-cache reuse** (`results/run_prefix_reuse.txt`): the engine keeps its KV cache between
+  calls and reads only the tokens after the common prefix with what it holds (rounded down to a
+  128-token chunk). Every agent call shares the system prompt and tools, so after the first call
+  of the app's life a call reads only its new tokens: 0.9-2.8 s instead of 13-18 s. The greeting
+  task took 31.8 s instead of 88 s, with the same model calls and reply; `layer_vk reuse` checks
+  that a prompt read with reuse gives the same tokens as read whole.
 

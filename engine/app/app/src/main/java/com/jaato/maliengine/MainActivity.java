@@ -287,8 +287,9 @@ public class MainActivity extends Activity {
         Log.i(TAG, "generate " + req + ": start");
         double[] st = Engine.nativeGenerate(parse(ids), maxNew, parse(stop), sp,
             token -> js("engineToken(" + req + "," + token + ")"));
-        Log.i(TAG, "generate " + req + ": done, " + (int) st[0] + " tokens, " + Math.round(st[2]) + " ms of steps");
-        js("engineDone(" + req + ",[" + st[0] + "," + st[1] + "," + st[2] + "," + st[3] + "])");
+        Log.i(TAG, "generate " + req + ": done, " + (int) st[0] + " tokens, " + Math.round(st[2]) + " ms of steps, "
+            + (int) st[4] + " prompt tokens reused");
+        js("engineDone(" + req + ",[" + st[0] + "," + st[1] + "," + st[2] + "," + st[3] + "," + st[4] + "])");
       });
     }
   }

@@ -25,7 +25,7 @@ JNIEXPORT jint JNICALL Java_com_jaato_maliengine_Engine_nativeOpen(JNIEnv *env, 
 }
 
 // sampling: {temperature, top_k, top_p, repetition_penalty, seed} (engine.h).
-// Returns {new tokens, prompt ms, generation ms, GPU ms per step (median)}; new tokens = -1 over capacity,
+// Returns {new tokens, prompt ms, generation ms, GPU ms per step (median), prompt tokens reused}; new tokens = -1 over capacity,
 // -2 sampling settings out of range.
 JNIEXPORT jdoubleArray JNICALL Java_com_jaato_maliengine_Engine_nativeGenerate(JNIEnv *env, jclass cls,
                                                                                  jintArray ids, jint max_new,
@@ -41,8 +41,8 @@ JNIEXPORT jdoubleArray JNICALL Java_com_jaato_maliengine_Engine_nativeGenerate(J
   int g = engine_generate((const int32_t *)pi, n, max_new, (const int32_t *)ps, ns, &sp, on_token, &s, &st);
   (*env)->ReleaseIntArrayElements(env, ids, pi, JNI_ABORT);
   (*env)->ReleaseIntArrayElements(env, stop, ps, JNI_ABORT);
-  jdouble out[4] = {g, st.prompt_ms, st.gen_ms, st.step_gpu_ms_med};
-  jdoubleArray a = (*env)->NewDoubleArray(env, 4);
-  (*env)->SetDoubleArrayRegion(env, a, 0, 4, out);
+  jdouble out[5] = {g, st.prompt_ms, st.gen_ms, st.step_gpu_ms_med, st.prompt_reused};
+  jdoubleArray a = (*env)->NewDoubleArray(env, 5);
+  (*env)->SetDoubleArrayRegion(env, a, 0, 5, out);
   return a;
 }

@@ -21,7 +21,7 @@ addEventListener('message', (e) => {
     if (!p) return;
     if (m.st[0] === -1) p.reject(new Error("prompt + new tokens over the engine's context"));
     else if (m.st[0] === -2) p.reject(new Error('sampling settings out of range'));
-    else p.resolve({tokens: p.tokens, promptMs: m.st[1], genMs: m.st[2], stepGpuMs: m.st[3]});
+    else p.resolve({tokens: p.tokens, promptMs: m.st[1], genMs: m.st[2], stepGpuMs: m.st[3], promptReused: m.st[4]});
   }
 });
 // Loads the weights (the app does it once; later calls answer at once);
@@ -31,7 +31,7 @@ function engineOpen() {
 }
 // Generation after ids; sampling = [temperature, top_k, top_p, repetition_penalty,
 // seed] (temperature 0 = greedy; engine.h). onToken(token), if given, sees each new
-// token as it arrives. Resolves to {tokens, promptMs, genMs, stepGpuMs}.
+// token as it arrives. Resolves to {tokens, promptMs, genMs, stepGpuMs, promptReused}.
 function engineGenerate(ids, maxNew, stop, sampling, onToken) {
   const req = ++engineReq;
   return new Promise((resolve, reject) => {

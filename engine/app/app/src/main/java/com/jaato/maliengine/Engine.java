@@ -11,7 +11,8 @@ final class Engine {
 
   /**
    * Generates after ids with sampling {temperature, top_k, top_p, repetition_penalty, seed}; returns {new tokens
-   * (-1: over capacity, -2: sampling settings out of range), prompt ms, generation ms, GPU ms per step}.
+   * (-1: over capacity, -2: sampling settings out of range), prompt ms, generation ms, GPU ms per step,
+   * prompt tokens reused from the previous call}.
    */
   static native double[] nativeGenerate(int[] ids, int maxNew, int[] stop, double[] sampling, TokenSink sink);
 

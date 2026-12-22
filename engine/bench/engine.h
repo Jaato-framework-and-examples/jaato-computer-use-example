@@ -1,7 +1,6 @@
 // The GPU engine as a library (libmaliengine.so, built from layer_vk.c with
 // -DENGINE_LIB): load the real Qwen2.5-3B 8-bit weights once (export_q8.py's
-// files), then generate from token ids as often as needed. Each call
-// reads its whole prompt again (no prefix reuse yet). Not thread-safe: one
+// files), then generate from token ids as often as needed. Not thread-safe: one
 // call at a time.
 #ifndef MALI_ENGINE_H
 #define MALI_ENGINE_H
@@ -27,11 +26,14 @@ typedef struct {
   double prompt_ms;         // reading the prompt, wall
   double gen_ms;            // the one-token steps, wall
   double step_gpu_ms_med;   // GPU time of one step, median
+  int prompt_reused;        // prompt tokens whose cache was reused from the last call (not read again)
 } engine_stats;
 
 // Loads the weights from dir and sizes the KV cache for ctx_tokens positions
 // (prompt + new tokens; at most 7168). Returns 0.
 int engine_open(const char *dir, int ctx_tokens);
+// The KV cache is kept between calls: a prompt that starts with the previous call's prompt and
+// generated tokens reads only from the last 128-token boundary of that common prefix.
 // Generates up to max_new tokens after ids[0..n-1], stopping after any token in
 // stop[0..nstop-1] (which is reported too). Returns the number of new tokens,
 // -1 if n + max_new exceeds ctx_tokens, -2 if the sampling settings are out of range.

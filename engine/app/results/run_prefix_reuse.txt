@@ -1,0 +1,22 @@
+# Prompt-cache reuse in the engine (prefix reuse, 128-token boundaries).
+
+## layer_vk reuse q8real wifi_ids.bin followup_ids.bin 64 (greedy; B = A + A's reply + a follow-up)
+A                : prompt  341 tokens,    0 reused, read in   2303 ms;  13 new
+B, prefix reused : prompt  369 tokens,  256 reused, read in    703 ms;  13 new
+B, read whole    : prompt  369 tokens,    0 reused, read in   2216 ms;  13 new
+B with reuse vs B read whole: IDENTICAL tokens
+
+## The agent (web/agent_session.py), task 'Hello, what can you do?', before reuse (88 s):
+call 1 prompt 2069 read in 13.3 s; call 2 2285 in 14.4 s; call 3 2509 in 16.3 s; call 4 2733 in 18.0 s
+
+## With reuse, first task after a reinstall (fresh engine): 44.1 s
+call 1 prompt 2069 (0 reused) 13.3 s; call 2 2285 (2048) 1.7 s; call 3 2509 (2304) 1.8 s; call 4 2733 (2432) 2.7 s
+
+## With reuse, the next task in the same app process: 31.8 s
+[call 1] prompt 2069 (2048 reused, read in 883 ms) -> 24 new (2593 ms): '<tool_call>\n{"name": "t_58c23298", "arguments": {}}\n</tool_call><|im_end|>'
+[call 2] prompt 2285 (2048 reused, read in 1702 ms) -> 23 new (2503 ms): '<tool_call>\n{"name": "t_0498af69", "arguments": {}}\n</tool_call><|im_end|>'
+[call 3] prompt 2509 (2304 reused, read in 1800 ms) -> 23 new (2556 ms): '<tool_call>\n{"name": "t_0498af69", "arguments": {}}\n</tool_call><|im_end|>'
+[call 4] prompt 2733 (2432 reused, read in 2752 ms) -> 49 new (5733 ms): "It seems like there's no immediate action needed based on the current screen. I'll wait for further instructions or actions fr
+[task] 31.8 s
+
+Same model calls and reply text in all three agent runs (seeded sampling).

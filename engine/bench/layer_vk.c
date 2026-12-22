@@ -539,6 +539,11 @@ static void embed(const Model *md, int id, h16 *dst) {
 typedef struct {
   Ctx *c;
   int TC;
+  // What the KV cache holds: the tokens at positions 0..ncached-1 (the last call's prompt and the
+  // generated tokens it fed back). A call whose prompt starts with the same tokens reuses them.
+  int32_t *cached;
+  int ncached;
+  int reuse_on;  // 0: read every prompt whole (the reuse check compares the two)
   Model md;
   Scratch s;
   Buf xa, xb, lg, gx, gy, xn, qkv, qt, att, o, hn, h, gt, up, mm, dn, logits, cs, sn;
@@ -551,6 +556,8 @@ static Gen *gen_open(Ctx *c, const char *dir, int TC) {
   Gen *e = calloc(1, sizeof(Gen));
   e->c = c;
   e->TC = TC;
+  e->cached = calloc(TC, sizeof(int32_t));
+  e->reuse_on = 1;
   load_real(&e->md, dir, TC);
   Model *md = &e->md;
   const int M = MT;
@@ -603,9 +610,16 @@ static int gen_run(Gen *e, const int32_t *ids, int n, int max_new, const int32_t
   Ctx *c = e->c;
   Model *md = &e->md;
   const int M = MT, chunks = (n + M - 1) / M, TC = e->TC;
+  // Prefix reuse: keep the cache for the longest common prefix with what it holds, rounded down
+  // to a 128-token chunk (the prompt passes need the cache length to be a multiple of 128), and
+  // at least the last prompt chunk is read (its last token's logits give the first new token).
+  int lcp = 0;
+  while (e->reuse_on && lcp < n && lcp < e->ncached && e->cached[lcp] == ids[lcp]) lcp++;
+  int first = lcp / M;
+  if (first > chunks - 1) first = chunks - 1;
   double t0 = now_ms(), tl;
   int next = 0;
-  for (int ch = 0; ch < chunks; ch++) {
+  for (int ch = first; ch < chunks; ch++) {
     int C = ch * M, rows = n - C < M ? n - C : M;
     memset(e->xa.map, 0, e->xa.size);
     for (int r = 0; r < rows; r++) embed(md, ids[C + r], (h16 *)e->xa.map + (size_t)r * D);
@@ -615,6 +629,8 @@ static int gen_run(Gen *e, const int32_t *ids, int n, int max_new, const int32_t
       next = pick_token(e->lcopy, seen, sp, &rng);
     }
   }
+  memcpy(e->cached, ids, sizeof(int32_t) * n);
+  e->ncached = n;
   const double t1 = now_ms(), tsp = c->props.limits.timestampPeriod;
   double *gpu = malloc(sizeof(double) * (max_new + 1));
   int g = 0;
@@ -626,6 +642,8 @@ static int gen_run(Gen *e, const int32_t *ids, int n, int max_new, const int32_t
     for (int i = 0; i < nstop; i++) stopped |= next == stop[i];
     if (stopped || g == max_new) break;
     const int C = n + g - 1;  // position of the token being fed
+    e->cached[C] = next;      // its K/V lands in the cache at C
+    e->ncached = C + 1;
     embed(md, next, e->gx.map);
     rotary_rows(&e->cs, &e->sn, C, 1);
     for (int l = 0; l < LAYERS; l++) {  // cache position and length for this token
@@ -651,10 +669,20 @@ static int gen_run(Gen *e, const int32_t *ids, int n, int max_new, const int32_t
   }
   int steps = g - 1;
   qsort(gpu, steps, sizeof(double), cmp_d);
-  *st = (engine_stats){n, g, t1 - t0, now_ms() - t1, steps ? gpu[steps / 2] : 0};
+  *st = (engine_stats){n, g, t1 - t0, now_ms() - t1, steps ? gpu[steps / 2] : 0, first * M};
   free(gpu);
   free(seen);
   return g;
+}
+
+static int32_t *read_ids(const char *path, int32_t *n) {
+  FILE *f = fopen(path, "rb");
+  if (!f) { printf("cannot open %s\n", path); exit(1); }
+  if (fread(n, 4, 1, f) != 1) { printf("short read: %s\n", path); exit(1); }
+  int32_t *ids = malloc(sizeof(int32_t) * *n);
+  if (fread(ids, 4, *n, f) != (size_t)*n) { printf("short read: %s\n", path); exit(1); }
+  fclose(f);
+  return ids;
 }
 
 static void collect(void *user, int32_t token) {
@@ -690,6 +718,33 @@ static int run_gen(Ctx *c, const char *dir, const char *ids_path, int max_new, c
   fwrite(out, 4, g + 1, f);  // count, then the tokens
   fclose(f);
   return 0;
+}
+
+// ---- reuse check: prompt B after prompt A in one engine, with and without prefix reuse ----
+// B is meant to extend A (A, its reply, a follow-up). Greedy, so B's tokens must be identical
+// with reuse and with every prompt read whole.
+static int run_reuse(Ctx *c, const char *dir, const char *a_path, const char *b_path, int max_new) {
+  int32_t na, nb;
+  int32_t *a = read_ids(a_path, &na), *b = read_ids(b_path, &nb);
+  Gen *e = gen_open(c, dir, 4096);
+  const int32_t stop[] = {151643, 151645};
+  const engine_sampling greedy = {0, 1, 1, 1, 0};
+  int32_t *outs[3];
+  int gs[3];
+  const char *label[3] = {"A", "B, prefix reused", "B, read whole"};
+  for (int run = 0; run < 3; run++) {
+    if (run == 2) e->reuse_on = 0;
+    outs[run] = calloc(max_new + 1, sizeof(int32_t));
+    engine_stats st;
+    gs[run] = gen_run(e, run ? b : a, run ? nb : na, max_new, stop, 2, &greedy, collect, outs[run], &st);
+    printf("%-17s: prompt %4d tokens, %4d reused, read in %6.0f ms; %3d new in %5.0f ms:", label[run],
+           st.prompt_tokens, st.prompt_reused, st.prompt_ms, gs[run], st.gen_ms);
+    for (int i = 1; i <= gs[run] && i <= 24; i++) printf(" %d", outs[run][i]);
+    printf("\n");
+  }
+  int same = gs[1] == gs[2] && !memcmp(outs[1], outs[2], sizeof(int32_t) * (gs[1] + 1));
+  printf("B with reuse vs B read whole: %s\n", same ? "IDENTICAL tokens" : "DIFFERENT tokens");
+  return same ? 0 : 1;
 }
 
 // ---- decode mode: one token's weight reads (M = 1) ----
@@ -907,6 +962,10 @@ int main(int argc, char **argv) {
       return 1;
     }
     return run_gen(&c, argv[2], argv[3], atoi(argv[4]), argv[5], &sp);
+  }
+  if (argc > 1 && !strcmp(argv[1], "reuse")) {
+    if (argc < 6) { printf("usage: layer_vk reuse <weights dir> <prompt A ids> <prompt B ids> <max new>\n"); return 1; }
+    return run_reuse(&c, argv[2], argv[3], argv[4], atoi(argv[5]));
   }
   if (argc > 2 && !strcmp(argv[1], "decode")) {
     int bits = !strcmp(argv[2], "fp16") ? 16 : !strcmp(argv[2], "q8") ? 8 : !strcmp(argv[2], "q4") ? 4 : 0;
