@@ -28,7 +28,7 @@
 // Run: adb shell /data/local/tmp/layer_vk [runs] [cache lengths ...] [softmax-diag] [q8]   (e.g. 10 0 3072)
 //      adb shell /data/local/tmp/layer_vk model <chunks> <repeats> [q8]                (e.g. model 25 3)
 //      adb shell /data/local/tmp/layer_vk real <dir> <logits out>   (real weights from export_q8.py)
-//      adb shell /data/local/tmp/layer_vk gen <dir> <prompt ids> <max new> <ids out>   (greedy generation)
+//      adb shell /data/local/tmp/layer_vk gen <dir> <prompt ids> <max new> <ids out> greedy | sample T K P RP SEED
 //      adb shell /data/local/tmp/layer_vk decode fp16|q8|q4 [runs]   (one token's weight reads, M = 1)
 // softmax-diag also times the softmax pass alone and diagnostic builds of it
 // (reads only; transposed output, and its writes alone) on each configuration's scores.
@@ -530,12 +530,7 @@ static void embed(const Model *md, int id, h16 *dst) {
   const h16 *sc = md->lms.map;
   for (int d = 0; d < D; d++) dst[d] = (h16)((float)q[(size_t)d * VOCAB + id] * (float)sc[(size_t)(d / 32) * VOCAB + id]);
 }
-static int argmax16(const h16 *v, int n) {
-  int best = 0;
-  for (int i = 1; i < n; i++)
-    if ((float)v[i] > (float)v[best]) best = i;
-  return best;
-}
+#include "sampling.h"  // token choice
 
 #define NGP 11  // generation passes per layer
 #define GV(n) (uint32_t)(((n) / 4 + 31) / 32)  // gemv_q8 32x8: 4 outputs per invocation, 32 per workgroup
@@ -598,9 +593,13 @@ static Gen *gen_open(Ctx *c, const char *dir, int TC) {
 
 // Greedy generation after ids[0..n-1]: the prompt in 128-token chunks, then one
 // submission per token. Returns the number of new tokens, -1 if over capacity.
-static int gen_run(Gen *e, const int32_t *ids, int n, int max_new, const int32_t *stop, int nstop, engine_token_fn fn,
-                   void *user, engine_stats *st) {
+static int gen_run(Gen *e, const int32_t *ids, int n, int max_new, const int32_t *stop, int nstop,
+                   const engine_sampling *sp, engine_token_fn fn, void *user, engine_stats *st) {
   if (n < 1 || n + max_new > e->TC) return -1;
+  if (!sampling_ok(sp)) return -2;
+  uint8_t *seen = calloc((VOCAB + 7) / 8, 1);
+  for (int i = 0; i < n; i++) seen[ids[i] >> 3] |= 1 << (ids[i] & 7);
+  uint64_t rng = sp->seed;
   Ctx *c = e->c;
   Model *md = &e->md;
   const int M = MT, chunks = (n + M - 1) / M, TC = e->TC;
@@ -613,7 +612,7 @@ static int gen_run(Gen *e, const int32_t *ids, int n, int max_new, const int32_t
     prompt_chunk(c, e->pass, &e->s, C, TC, &tl);
     if (ch == chunks - 1) {  // the last prompt token's logits give the first new token
       memcpy(e->lcopy, (h16 *)e->lg.map + (size_t)(rows - 1) * VOCAB, sizeof(h16) * VOCAB);
-      next = argmax16(e->lcopy, VOCAB);
+      next = pick_token(e->lcopy, seen, sp, &rng);
     }
   }
   const double t1 = now_ms(), tsp = c->props.limits.timestampPeriod;
@@ -621,6 +620,7 @@ static int gen_run(Gen *e, const int32_t *ids, int n, int max_new, const int32_t
   int g = 0;
   for (;;) {
     g++;
+    seen[next >> 3] |= 1 << (next & 7);
     fn(user, next);
     int stopped = 0;
     for (int i = 0; i < nstop; i++) stopped |= next == stop[i];
@@ -647,12 +647,13 @@ static int gen_run(Gen *e, const int32_t *ids, int n, int max_new, const int32_t
     gpu[g - 1] = (ts[1] - ts[0]) * tsp / 1e6;
     // copy out first: the buffer is not host-cached, element-wise reads cost 26 ms (results/run_gen_vk.txt)
     memcpy(e->lcopy, e->logits.map, sizeof(h16) * VOCAB);
-    next = argmax16(e->lcopy, VOCAB);
+    next = pick_token(e->lcopy, seen, sp, &rng);
   }
   int steps = g - 1;
   qsort(gpu, steps, sizeof(double), cmp_d);
   *st = (engine_stats){n, g, t1 - t0, now_ms() - t1, steps ? gpu[steps / 2] : 0};
   free(gpu);
+  free(seen);
   return g;
 }
 
@@ -660,7 +661,8 @@ static void collect(void *user, int32_t token) {
   int32_t *out = user;
   out[++out[0]] = token;  // out[0] counts
 }
-static int run_gen(Ctx *c, const char *dir, const char *ids_path, int max_new, const char *out_path) {
+static int run_gen(Ctx *c, const char *dir, const char *ids_path, int max_new, const char *out_path,
+                   const engine_sampling *sp) {
   FILE *f = fopen(ids_path, "rb");
   if (!f) { printf("cannot open %s\n", ids_path); return 1; }
   int32_t n;
@@ -675,7 +677,8 @@ static int run_gen(Ctx *c, const char *dir, const char *ids_path, int max_new, c
          (now_ms() - t0) / 1e3, mem0, mem_available_mb(), n, max_new);
   const int32_t stop[] = {151643, 151645};  // <|endoftext|>, <|im_end|>
   engine_stats st;
-  int g = gen_run(e, ids, n, max_new, stop, 2, collect, out, &st);
+  int g = gen_run(e, ids, n, max_new, stop, 2, sp, collect, out, &st);
+  if (g < 0) { printf("generation refused: %d (-1 over capacity, -2 sampling settings out of range)\n", g); return 1; }
   printf("prompt: %d tokens in %.2f s wall (embeddings included)\n", n, st.prompt_ms / 1e3);
   printf("generated %d tokens:", g);
   for (int i = 1; i <= g; i++) printf(" %d", out[i]);
@@ -891,8 +894,19 @@ int main(int argc, char **argv) {
     return run_real(&c, argv[2], argv[3]);
   }
   if (argc > 1 && !strcmp(argv[1], "gen")) {
-    if (argc < 6) { printf("usage: layer_vk gen <weights dir> <prompt ids> <max new tokens> <ids out>\n"); return 1; }
-    return run_gen(&c, argv[2], argv[3], atoi(argv[4]), argv[5]);
+    engine_sampling sp = {0, 1, 1, 1, 0};  // greedy
+    int ok = argc == 7 && !strcmp(argv[6], "greedy");
+    if (argc == 12 && !strcmp(argv[6], "sample")) {
+      sp = (engine_sampling){strtof(argv[7], NULL), atoi(argv[8]), strtof(argv[9], NULL), strtof(argv[10], NULL),
+                             strtoull(argv[11], NULL, 10)};
+      ok = 1;
+    }
+    if (!ok) {
+      printf("usage: layer_vk gen <weights dir> <prompt ids> <max new tokens> <ids out> greedy\n"
+             "       layer_vk gen ... sample <temperature> <top_k> <top_p> <repetition_penalty> <seed>\n");
+      return 1;
+    }
+    return run_gen(&c, argv[2], argv[3], atoi(argv[4]), argv[5], &sp);
   }
   if (argc > 2 && !strcmp(argv[1], "decode")) {
     int bits = !strcmp(argv[2], "fp16") ? 16 : !strcmp(argv[2], "q8") ? 8 : !strcmp(argv[2], "q4") ? 4 : 0;
@@ -1042,7 +1056,7 @@ int engine_open(const char *dir, int ctx_tokens) {
   lib_gen = gen_open(&lib_ctx, dir, ((ctx_tokens + MT - 1) / MT) * MT);
   return 0;
 }
-int engine_generate(const int32_t *ids, int n, int max_new, const int32_t *stop, int nstop, engine_token_fn fn,
-                    void *user, engine_stats *st) {
-  return gen_run(lib_gen, ids, n, max_new, stop, nstop, fn, user, st);
+int engine_generate(const int32_t *ids, int n, int max_new, const int32_t *stop, int nstop,
+                    const engine_sampling *sampling, engine_token_fn fn, void *user, engine_stats *st) {
+  return gen_run(lib_gen, ids, n, max_new, stop, nstop, sampling, fn, user, st);
 }

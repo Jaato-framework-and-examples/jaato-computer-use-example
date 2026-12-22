@@ -18,7 +18,8 @@ def open_engine() -> int:
     return _ctx
 
 
-def generate(ids: List[int], max_new: int, stop: List[int]) -> Tuple[List[int], float, float]:
-    """Greedy generation after ids; returns (new tokens, prompt ms, generation ms)."""
-    r = run_sync(js.engineGenerate(to_js(ids), max_new, to_js(stop)))
+def generate(ids: List[int], max_new: int, stop: List[int], sampling: List[float]) -> Tuple[List[int], float, float]:
+    """Generation after ids; sampling = [temperature, top_k, top_p, repetition_penalty, seed] (engine.h).
+    Returns (new tokens, prompt ms, generation ms)."""
+    r = run_sync(js.engineGenerate(to_js(ids), max_new, to_js(stop), to_js(sampling)))
     return [int(t) for t in r.tokens], float(r.promptMs), float(r.genMs)

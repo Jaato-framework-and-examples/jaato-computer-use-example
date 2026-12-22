@@ -16,7 +16,7 @@ from pyodide.ffi import run_sync, to_js
 
 def generate(ids, max_new):
     """Synchronous, like a jaato provider's complete(): blocks on the engine via JSPI."""
-    r = run_sync(js.engineGenerate(to_js(ids), max_new, to_js([151643, 151645])))
+    r = run_sync(js.engineGenerate(to_js(ids), max_new, to_js([151643, 151645]), to_js([0, 1, 1, 1, 0])))  # greedy
     return list(r.tokens), r.promptMs, r.genMs, r.stepGpuMs
 
 async def main():

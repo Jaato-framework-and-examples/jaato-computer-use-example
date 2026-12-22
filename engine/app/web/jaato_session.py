@@ -18,25 +18,23 @@ from jaato_embedded.client import InProcessClient  # noqa: E402
 
 
 CHAT = "In one paragraph, explain how Bluetooth differs from Wi-Fi for someone who is not technical."
-SCREEN = """Task: turn on Bluetooth. Use the tap tool on the right element, then say what you did.
-
-Screen (app: Settings, page: Connections):
-[0] header "Connections"
-[1] button "Navigate up" tappable
-[2] row "Wi-Fi" "HomeNetwork-5G" tappable
-[3] switch "Wi-Fi" on tappable
-[4] row "Bluetooth" "Off" tappable
-[5] switch "Bluetooth" off tappable
-[6] row "Flight mode" tappable
-[7] switch "Flight mode" off tappable"""
+SCREEN_LINES = ['[0] header "Connections"', '[1] button "Navigate up" tappable',
+                '[2] switch "Wi-Fi" on tappable', '[3] switch "Bluetooth" {bt} tappable',
+                '[4] switch "Flight mode" off tappable']
+SCREEN = ("Task: turn on Bluetooth. Call the tap tool with the right element; when the tool result shows the "
+          "new screen, answer in one sentence whether the task is done.\n\nScreen (app: Settings, page: "
+          "Connections):\n" + "\n".join(SCREEN_LINES).format(bt="off"))
 TAPS = []
+STATE = {"bt": "off"}
 
 
 def tap(args):
-    """The device: a synchronous client tool, as in the WASM spike's probe (here it only records the tap)."""
+    """The device: a synchronous client tool, as in the WASM spike's probe. A made-up screen whose
+    Bluetooth switch toggles on every tap of [3]; returns the whole new screen."""
     TAPS.append(args)
-    i = args.get("index")
-    return {"ok": True, "screen": "[5] switch \"Bluetooth\" on" if i in (4, 5) else f"tapped [{i}], nothing changed"}
+    if args.get("index") == 3:
+        STATE["bt"] = "on" if STATE["bt"] == "off" else "off"
+    return {"screen": "\n".join(SCREEN_LINES).format(bt=STATE["bt"])}
 
 
 TAP_TOOL = {"name": "tap", "description": "Tap the screen element with the given index.",

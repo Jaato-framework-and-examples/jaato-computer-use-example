@@ -24,15 +24,21 @@ JNIEXPORT jint JNICALL Java_com_jaato_maliengine_Engine_nativeOpen(JNIEnv *env, 
   return r;
 }
 
-// Returns {new tokens, prompt ms, generation ms, GPU ms per step (median)}; new tokens = -1 over capacity.
+// sampling: {temperature, top_k, top_p, repetition_penalty, seed} (engine.h).
+// Returns {new tokens, prompt ms, generation ms, GPU ms per step (median)}; new tokens = -1 over capacity,
+// -2 sampling settings out of range.
 JNIEXPORT jdoubleArray JNICALL Java_com_jaato_maliengine_Engine_nativeGenerate(JNIEnv *env, jclass cls,
                                                                                  jintArray ids, jint max_new,
-                                                                                 jintArray stop, jobject cb) {
+                                                                                 jintArray stop, jdoubleArray sampling,
+                                                                                 jobject cb) {
   jint n = (*env)->GetArrayLength(env, ids), ns = (*env)->GetArrayLength(env, stop);
   jint *pi = (*env)->GetIntArrayElements(env, ids, NULL), *ps = (*env)->GetIntArrayElements(env, stop, NULL);
   Sink s = {env, cb, (*env)->GetMethodID(env, (*env)->GetObjectClass(env, cb), "onToken", "(I)V")};
+  jdouble sv[5];  // temperature, top_k, top_p, repetition_penalty, seed
+  (*env)->GetDoubleArrayRegion(env, sampling, 0, 5, sv);
+  engine_sampling sp = {(float)sv[0], (int)sv[1], (float)sv[2], (float)sv[3], (uint64_t)sv[4]};
   engine_stats st = {0};
-  int g = engine_generate((const int32_t *)pi, n, max_new, (const int32_t *)ps, ns, on_token, &s, &st);
+  int g = engine_generate((const int32_t *)pi, n, max_new, (const int32_t *)ps, ns, &sp, on_token, &s, &st);
   (*env)->ReleaseIntArrayElements(env, ids, pi, JNI_ABORT);
   (*env)->ReleaseIntArrayElements(env, stop, ps, JNI_ABORT);
   jdouble out[4] = {g, st.prompt_ms, st.gen_ms, st.step_gpu_ms_med};

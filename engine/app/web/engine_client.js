@@ -15,7 +15,8 @@ addEventListener('message', (e) => {
     if (p.onToken) p.onToken(m.token);
   } else if (m.engine === 'done') {
     const p = enginePending.get(m.req); enginePending.delete(m.req);
-    if (m.st[0] < 0) p.reject(new Error("prompt + new tokens over the engine's context"));
+    if (m.st[0] === -1) p.reject(new Error("prompt + new tokens over the engine's context"));
+    else if (m.st[0] === -2) p.reject(new Error('sampling settings out of range'));
     else p.resolve({tokens: p.tokens, promptMs: m.st[1], genMs: m.st[2], stepGpuMs: m.st[3]});
   }
 });
@@ -24,12 +25,14 @@ addEventListener('message', (e) => {
 function engineOpen() {
   return new Promise((resolve, reject) => { engineOpening = {resolve, reject}; postMessage({engine: 'open'}); });
 }
-// Greedy generation after ids; onToken(token), if given, sees each new token as it
-// arrives. Resolves to {tokens, promptMs, genMs, stepGpuMs}.
-function engineGenerate(ids, maxNew, stop, onToken) {
+// Generation after ids; sampling = [temperature, top_k, top_p, repetition_penalty,
+// seed] (temperature 0 = greedy; engine.h). onToken(token), if given, sees each new
+// token as it arrives. Resolves to {tokens, promptMs, genMs, stepGpuMs}.
+function engineGenerate(ids, maxNew, stop, sampling, onToken) {
   const req = ++engineReq;
   return new Promise((resolve, reject) => {
     enginePending.set(req, {tokens: [], onToken, resolve, reject});
-    postMessage({engine: 'generate', req, ids: Array.from(ids), maxNew, stop: Array.from(stop)});
+    postMessage({engine: 'generate', req, ids: Array.from(ids), maxNew, stop: Array.from(stop),
+                 sampling: Array.from(sampling)});
   });
 }

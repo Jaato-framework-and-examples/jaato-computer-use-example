@@ -9,8 +9,11 @@ final class Engine {
   /** Loads the 8-bit weights in dir (export_q8.py) with a KV cache of ctx positions; logs to log. */
   static native int nativeOpen(String dir, String log, int ctx);
 
-  /** Generates after ids; returns {new tokens (-1: over capacity), prompt ms, generation ms, GPU ms per step}. */
-  static native double[] nativeGenerate(int[] ids, int maxNew, int[] stop, TokenSink sink);
+  /**
+   * Generates after ids with sampling {temperature, top_k, top_p, repetition_penalty, seed}; returns {new tokens
+   * (-1: over capacity, -2: sampling settings out of range), prompt ms, generation ms, GPU ms per step}.
+   */
+  static native double[] nativeGenerate(int[] ids, int maxNew, int[] stop, double[] sampling, TokenSink sink);
 
   private Engine() {}
 }

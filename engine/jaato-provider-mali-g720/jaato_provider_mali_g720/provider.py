@@ -4,9 +4,12 @@ Derived from jaato's echo provider (lifecycle, history serialization and
 capability methods); ``complete()`` runs Qwen2.5-3B-Instruct on the engine.
 
 Configuration (``ProviderConfig.extra``, the profile's ``plugin_configs.mali_g720``):
-    tokenizer:       path of Qwen2.5's tokenizer.json in the Pyodide file system
-    max_new_tokens:  the most tokens one completion may generate
-Both are required. The context size is the engine's own (the app sets it).
+    tokenizer:           path of Qwen2.5's tokenizer.json in the Pyodide file system
+    max_new_tokens:      the most tokens one completion may generate
+    temperature, top_k, top_p, repetition_penalty:  how tokens are chosen (Qwen2.5's
+                         generation_config.json: 0.7, 20, 0.8, 1.05; temperature 0 = greedy)
+    seed:                the n-th completion of a session draws with seed + n
+All are required. The context size is the engine's own (the app sets it).
 """
 
 import json
@@ -40,6 +43,8 @@ logger = logging.getLogger(__name__)
 
 # The one model the engine runs (export_q8.py's format of Qwen2.5-3B-Instruct).
 MODEL = "qwen2.5-3b-instruct-q8"
+# Token-choice settings, in the engine's order (engine.h engine_sampling).
+SAMPLING_KEYS = ("temperature", "top_k", "top_p", "repetition_penalty", "seed")
 
 
 def _parse_qwen(text: str):
@@ -107,7 +112,7 @@ def _deserialize_message(data: Dict[str, Any]) -> Message:
 
 
 class MaliG720Provider(ModalityCapabilityMixin):
-    """Qwen2.5-3B-Instruct (8-bit) on the Mali-G720 GPU engine, greedy decoding."""
+    """Qwen2.5-3B-Instruct (8-bit) on the Mali-G720 GPU engine."""
 
     def __init__(self):
         self._model_name: Optional[str] = None
@@ -127,12 +132,14 @@ class MaliG720Provider(ModalityCapabilityMixin):
     def initialize(self, config: Optional[ProviderConfig] = None) -> None:
         """Reads ``tokenizer`` and ``max_new_tokens`` from ``config.extra`` (both required)."""
         extra = (config or ProviderConfig()).extra
-        missing = [k for k in ("tokenizer", "max_new_tokens") if k not in extra]
+        missing = [k for k in ("tokenizer", "max_new_tokens") + SAMPLING_KEYS if k not in extra]
         if missing:
             raise ValueError(f"mali_g720: plugin_configs.mali_g720 needs {missing}")
         self._tok = QwenTokenizer(extra["tokenizer"])
         self._max_new = int(extra["max_new_tokens"])
         self._stop = [self._tok.special["<|im_end|>"], self._tok.special["<|endoftext|>"]]
+        self._sampling = [float(extra[k]) for k in SAMPLING_KEYS]  # the seed is the last
+        self._calls = 0
 
     def verify_auth(self, allow_interactive: bool = False, on_message=None,
                     config: Optional[ProviderConfig] = None) -> bool:
@@ -182,7 +189,7 @@ class MaliG720Provider(ModalityCapabilityMixin):
         on_thinking=None,
         tool_choice: Optional[Dict[str, Any]] = None,
     ) -> TurnResult:
-        """Renders the conversation (and tools) with Qwen's chat template, generates greedily, and reads
+        """Renders the conversation (and tools) with Qwen's chat template, generates, and reads
         the reply's <tool_call> blocks into function calls."""
         if response_schema:
             raise NotImplementedError("mali_g720: structured output is not supported")
@@ -191,7 +198,9 @@ class MaliG720Provider(ModalityCapabilityMixin):
         if len(ids) + self._max_new > self._ctx:
             raise ValueError(f"mali_g720: prompt {len(ids)} + {self._max_new} new tokens exceed the engine's "
                              f"context of {self._ctx}")
-        new, prompt_ms, gen_ms = engine.generate(ids, self._max_new, self._stop)
+        sampling = self._sampling[:-1] + [self._sampling[-1] + self._calls]
+        self._calls += 1
+        new, prompt_ms, gen_ms = engine.generate(ids, self._max_new, self._stop, sampling)
         stopped = bool(new) and new[-1] in self._stop
         text = self._tok.decode(new[:-1] if stopped else new)
         logger.info("mali_g720: %d prompt tokens in %.0f ms, %d new in %.0f ms", len(ids), prompt_ms, len(new), gen_ms)

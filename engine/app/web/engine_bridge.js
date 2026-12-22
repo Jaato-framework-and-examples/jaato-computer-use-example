@@ -9,13 +9,13 @@
 let engineWorker = null;
 
 // Answers engine requests from `worker`: {engine: 'open'} or
-// {engine: 'generate', req, ids, maxNew, stop}.
+// {engine: 'generate', req, ids, maxNew, stop, sampling}.
 function attachEngine(worker) {
   engineWorker = worker;
   worker.addEventListener('message', (e) => {
     const m = e.data;
     if (m.engine === 'open') MaliEngine.open();
-    else if (m.engine === 'generate') MaliEngine.generate(m.req, m.ids.join(','), m.maxNew, m.stop.join(','));
+    else if (m.engine === 'generate') MaliEngine.generate(m.req, m.ids.join(','), m.maxNew, m.stop.join(','), m.sampling.join(','));
   });
 }
 function engineOpened(r, ms, ctx) { engineWorker.postMessage({engine: 'opened', ok: r === 0, ms, ctx}); }

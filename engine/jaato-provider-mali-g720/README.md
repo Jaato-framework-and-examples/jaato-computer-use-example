@@ -61,4 +61,17 @@ back as `<tool_response>` blocks rendered by jaato's `render_result_for_model`.
     ("now on / already on" up to the 256-token cap, twice: 58 s), the first
     reply announces success before the result, and it taps again. Every call
     re-reads the whole prompt (4.7 s at 642 tokens up to 15.7 s at 2315: 52 s).
+  - **After two changes** (Qwen's sampling settings in the profile, and a test
+    harness whose tool keeps state and returns the whole new screen, with one
+    Bluetooth switch): the task takes 2 calls (`tap(3)` once, then "The
+    Bluetooth switch is now on… The task is done.") in 14.8 s. **Greedy on the
+    corrected harness does the same** (2 calls, 13.3 s), so the loops came from
+    the old harness (its tool answered "on" whatever was tapped, and two
+    elements toggled Bluetooth), not demonstrably from greedy decoding. The
+    sampling settings stay because they are the model's published defaults.
+- **Sampling** (`../bench/sampling.h`): repetition penalty, temperature, top-k,
+  top-p and a seeded draw, as Hugging Face's processors; `../bench/tools/check_sampling.py`
+  finds the same candidate tokens and probabilities (largest difference 3.5e-7)
+  in 100 trials over five settings. Greedy (temperature 0) gives the same tokens
+  as before; one seed gives the same tokens twice, two seeds differ.
 

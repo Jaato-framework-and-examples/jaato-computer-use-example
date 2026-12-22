@@ -124,11 +124,15 @@ public class MainActivity extends Activity {
       });
     }
 
-    /** ids and stop: comma-separated token ids. */
+    /** ids and stop: comma-separated token ids; sampling: "temperature,top_k,top_p,repetition_penalty,seed". */
     @JavascriptInterface
-    public void generate(int req, String ids, int maxNew, String stop) {
+    public void generate(int req, String ids, int maxNew, String stop, String sampling) {
       engineThread.execute(() -> {
-        double[] st = Engine.nativeGenerate(parse(ids), maxNew, parse(stop),
+        String[] f = sampling.split(",");
+        double[] sp = new double[f.length];
+        for (int i = 0; i < f.length; i++) sp[i] = Double.parseDouble(f[i].trim());
+        if (sp.length != 5) throw new IllegalArgumentException("sampling needs 5 values: " + sampling);
+        double[] st = Engine.nativeGenerate(parse(ids), maxNew, parse(stop), sp,
             token -> js("engineToken(" + req + "," + token + ")"));
         js("engineDone(" + req + ",[" + st[0] + "," + st[1] + "," + st[2] + "," + st[3] + "])");
       });
