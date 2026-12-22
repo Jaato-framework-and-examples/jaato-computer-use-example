@@ -66,4 +66,29 @@ static int pick_token(const SAMPLING_LOGIT_T *logits, const uint8_t *seen, const
     if ((u -= p[j]) < 0) return ci[j];
   return ci[keep - 1];
 }
+// The token at a position a speculative check pass proposed `draft` for: distributed exactly as
+// pick_token's. draft is kept with probability p(draft); otherwise the token is drawn from p with
+// draft removed (speculative sampling with a one-token deterministic proposal: P(draft) =
+// p(draft), P(y) = (1 - p(draft)) * p(y) / (1 - p(draft)) = p(y)). Greedy: the highest penalized
+// logit, as pick_token (draft is kept if and only if it is that token).
+static int pick_token_spec(const SAMPLING_LOGIT_T *logits, const uint8_t *seen, const engine_sampling *sp,
+                           uint64_t *rng, int draft) {
+  int ci[TOPK_MAX];
+  double p[TOPK_MAX], total = 0, pd = 0;
+  int keep = sampling_candidates(logits, seen, sp, ci, p);
+  if (sp->temperature <= 0) return ci[0];
+  for (int j = 0; j < keep; j++) {
+    total += p[j];
+    if (ci[j] == draft) pd = p[j];
+  }
+  if ((splitmix64(rng) >> 11) * (1.0 / 9007199254740992.0) * total < pd) return draft;
+  double v = (splitmix64(rng) >> 11) * (1.0 / 9007199254740992.0) * (total - pd);
+  int last = -1;
+  for (int j = 0; j < keep; j++) {
+    if (ci[j] == draft) continue;
+    last = ci[j];
+    if ((v -= p[j]) < 0) return ci[j];
+  }
+  return last;  // rounding left v >= 0 after the last candidate
+}
 #endif

@@ -72,6 +72,11 @@ spv gemv_q gemv_q8_64x8_u32 -DNT=64 -DKS=8 -DUNROLL=32
 spv gemv_q gemv_q8_64x16_u32 -DNT=64 -DKS=16 -DUNROLL=32
 spv gemv_q gemv_q8_128x2_u32 -DNT=128 -DKS=2 -DUNROLL=32
 spv gemv_q gemv_q8_256x1_u32 -DNT=256 -DKS=1 -DUNROLL=32
+# M rows at once (speculative check passes), one build per row count: layers 64x4, lm_head 256x1
+for m in 2 3 4 5 6 7 8; do
+  spv gemv_qm gemv_qm8_64x4_m$m -DNT=64 -DKS=4 -DUNROLL=32 -DMR=$m
+  spv gemv_qm gemv_qm8_256x1_m$m -DNT=256 -DKS=1 -DUNROLL=32 -DMR=$m
+done
 spv gemv_q gemv_q4_64x4 -DNT=64 -DKS=4 -DQ4
 spv gemv_q gemv_q4_32x8 -DNT=32 -DKS=8 -DQ4
 spv peak peak

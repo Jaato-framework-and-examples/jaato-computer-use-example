@@ -155,4 +155,11 @@ adb logcat -s MaliEngine                              # page console lines
 - **Compact screen text** (`results/run_compact_screen.txt`): no bounds, view ids without their
   package prefix, short class names: a real Settings screen of 22 elements takes 474 tokens
   instead of 1017.
+- **Speculative decoding by prompt lookup** (`../bench/results/run_spec_vk.txt`). Each generation
+  pass feeds the chosen token plus up to 3 tokens copied from where the last tokens appeared
+  earlier in the prompt; the model checks them in the same weight read and keeps those it agrees
+  with (greedy: identical tokens, checked; sampling: the same distribution, `tools/check_sampling.py`).
+  The matrix-vector kernel has one build per row count (`gemv_qm.comp`), so 2 tokens cost what 1
+  does; attention still reads the cache once per row, which is why more proposals do not pay. On
+  an agent prompt: 2.25 tokens per pass, about half the generation time; free text gains nothing.
 

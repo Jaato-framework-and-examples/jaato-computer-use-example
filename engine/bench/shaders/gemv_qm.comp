@@ -1,0 +1,63 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+// gemv_q.comp (Q8) for MR rows at once (the tokens one speculative check pass feeds), MR fixed at
+// build time (one build per row count: a runtime count reserves registers for the largest and
+// starves the kernels with few workgroups, results/run_spec_vk.txt):
+// Y[M][N] = X[K][M]^T . (q[K][N] * scale). Every weight is read once for all M rows. Per row the
+// arithmetic is gemv_q.comp's, in the same order (the same 32-input groups, the same KS split and
+// final sum), so each row's result is the one the one-token kernel gives.
+#define OUT 4
+#ifndef MR
+#error "define MR, the row count"
+#endif
+#ifndef UNROLL
+#define UNROLL 1
+#endif
+layout(local_size_x = NT, local_size_y = KS) in;
+layout(std430, binding = 0) readonly buffer BX { float16_t X[]; };   // [K][M]
+layout(std430, binding = 1) readonly buffer BW { uint Wq[]; };       // [K][N / 4]
+layout(std430, binding = 2) writeonly buffer BY { f16vec4 Y[]; };    // [M][N / 4]
+layout(std430, binding = 3) readonly buffer BS { f16vec4 Sc[]; };    // [K / 32][N / 4]
+layout(push_constant) uniform Pc { int M; int N; int K; int S; int LDW; int BSW; } p;
+#if KS > 1
+shared vec4 part[KS][NT];
+#endif
+void main() {
+  int lx = int(gl_LocalInvocationID.x), ly = int(gl_LocalInvocationID.y);
+  int u = int(gl_WorkGroupID.x) * NT + lx, NU = p.N / OUT, N4 = p.N / 4, KL = p.K / KS, M = MR;
+  vec4 acc[MR];
+  [[unroll]] for (int m = 0; m < MR; m++) acc[m] = vec4(0.0);
+  if (u < NU)
+    for (int g = ly * KL; g < (ly + 1) * KL; g += 32) {
+      vec4 a[MR];
+      [[unroll]] for (int m = 0; m < MR; m++) a[m] = vec4(0.0);
+      for (int k0 = g; k0 < g + 32; k0 += UNROLL) [[unroll]] for (int c = 0; c < UNROLL; c++) {
+        int k = k0 + c;
+        uint w = Wq[k * NU + u];
+        vec4 wv = vec4((ivec4(int(w)) << ivec4(24, 16, 8, 0)) >> 24);  // sign-extended bytes
+        [[unroll]] for (int m = 0; m < MR; m++)
+          a[m] += float(X[k * M + m]) * wv;
+      }
+      vec4 s = vec4(Sc[(g / 32) * N4 + u]);
+      [[unroll]] for (int m = 0; m < MR; m++) acc[m] += a[m] * s;
+    }
+#if KS > 1
+  // the KS partial sums of one row at a time (shared memory for all MR rows would not fit)
+  [[unroll]] for (int m = 0; m < MR; m++) {
+    part[ly][lx] = acc[m];
+    barrier();
+    if (ly == 0 && u < NU) {
+      vec4 s = vec4(0.0);
+      [[unroll]] for (int i = 0; i < KS; i++) s += part[i][lx];
+      Y[m * N4 + u] = f16vec4(s);
+    }
+    barrier();
+  }
+#else
+  if (u < NU)
+    [[unroll]] for (int m = 0; m < MR; m++)
+      Y[m * N4 + u] = f16vec4(vec4(0.0) + acc[m]);
+#endif
+}

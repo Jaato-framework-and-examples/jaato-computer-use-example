@@ -200,11 +200,11 @@ class MaliG720Provider(ModalityCapabilityMixin):
                              f"context of {self._ctx}")
         sampling = self._sampling[:-1] + [self._sampling[-1] + self._calls]
         self._calls += 1
-        new, prompt_ms, gen_ms, reused = engine.generate(ids, self._max_new, self._stop, sampling)
+        new, prompt_ms, gen_ms, reused, passes = engine.generate(ids, self._max_new, self._stop, sampling)
         stopped = bool(new) and new[-1] in self._stop
         text = self._tok.decode(new[:-1] if stopped else new)
-        logger.info("mali_g720: %d prompt tokens (%d reused) in %.0f ms, %d new in %.0f ms", len(ids), reused,
-                    prompt_ms, len(new), gen_ms)
+        logger.info("mali_g720: %d prompt tokens (%d reused) in %.0f ms, %d new in %d passes, %.0f ms", len(ids),
+                    reused, prompt_ms, len(new), passes, gen_ms)
         self._last_usage = TokenUsage(prompt_tokens=len(ids), output_tokens=len(new),
                                       total_tokens=len(ids) + len(new))
         response = ProviderResponse(parts=[Part.from_text(text)], usage=self._last_usage,

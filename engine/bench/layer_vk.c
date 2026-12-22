@@ -220,6 +220,7 @@ static Scratch make_scratch(int TC) {
 
 typedef struct {
   VkPipeline rms, rms_add, split, reduce, gemm, qkv, scores, sm_stats, sm_tp, reduce_t, swiglu, add, split_q8, gemm_q8, gemv_q8, attn1, gemv_q8_wide;
+  VkPipeline gemv_qm[9], gemv_qm_wide[9];  // [M]: one build per row count, 2 .. MMAX
 } Pipes;
 static Pipes P_;
 
@@ -535,6 +536,7 @@ static void embed(const Model *md, int id, h16 *dst) {
 #define NGP 11  // generation passes per layer
 #define GV(n) (uint32_t)(((n) / 4 + 63) / 64)  // gemv_q8 64x4, unrolled: 4 outputs per invocation, 64 per workgroup (results/run_decode_q8_unroll.txt)
 #define NG (NGP * LAYERS + 2)
+#define MMAX 8  // tokens in one speculative check pass at most (gemv_qm.comp's MMAX)
 // Everything generation keeps between calls: weights, KV caches, both pass lists.
 typedef struct {
   Ctx *c;
@@ -544,12 +546,82 @@ typedef struct {
   int32_t *cached;
   int ncached;
   int reuse_on;  // 0: read every prompt whole (the reuse check compares the two)
+  int spec_on;   // 0: one token per pass, no proposals (the speculation check compares the two)
+  int spec_k;    // proposals per pass at most (1 .. MMAX - 1)
   Model md;
   Scratch s;
   Buf xa, xb, lg, gx, gy, xn, qkv, qt, att, o, hn, h, gt, up, mm, dn, logits, cs, sn;
-  Pass pass[NPT], gp[NG];
+  Pass pass[NPT], gp[NG], gpm[NG];  // gp: one token; gpm: 2..MMAX tokens (a speculative check pass)
   h16 lcopy[VOCAB];
 } Gen;
+
+// One generation pass list over the 36 layers, with gemv / gemv_wide as the matrix-vector kernels
+// of the layers / the lm_head. gen_rows() sets the token count and cache position of a call.
+static void gen_passes(Gen *e, Pass *list, VkPipeline gemv, VkPipeline gemv_wide) {
+  Model *md = &e->md;
+  for (int l = 0; l < LAYERS; l++) {
+    LayerW *w = &md->w[l];
+    Buf *x = l % 2 ? &e->gy : &e->gx, *y = l % 2 ? &e->gx : &e->gy;
+    Pass q[NGP] = {
+        {"rmsnorm", P_.rms, set_of(3, x, &w->g1, &e->xn), 1, 1, 1, {1}},
+        {"qkv", gemv, set_of(4, &e->xn, &w->wqkv, &e->qkv, &w->sqkv), GV(NQKV), 1, 1, {1, NQKV, D, 1, NQKV, 0}},
+        {"bias + rotary + cache", P_.qkv, set_of(7, &e->qkv, &w->bqkv, &e->cs, &e->sn, &e->qt, &md->kc[l], &md->vc[l]),
+         20, 1, 1, {1}},
+        {"attention", P_.attn1, set_of(4, &e->qt, &md->kc[l], &md->vc[l], &e->att), NH, 1, 1, {1}},
+        {"o", gemv, set_of(4, &e->att, &w->wo, &e->o, &w->so), GV(D), 1, 1, {1, D, D, 1, D, 0}},
+        {"residual + rmsnorm", P_.rms_add, set_of(5, x, &w->g2, &e->hn, &e->o, &e->h), 1, 1, 1, {1}},
+        {"gate", gemv, set_of(4, &e->hn, &w->wg, &e->gt, &w->sg), GV(FF), 1, 1, {1, FF, D, 1, FF, 0}},
+        {"up", gemv, set_of(4, &e->hn, &w->wu, &e->up, &w->su), GV(FF), 1, 1, {1, FF, D, 1, FF, 0}},
+        {"swiglu", P_.swiglu, set_of(3, &e->gt, &e->mm, &e->up), G(FF), 1, 1, {1}},
+        {"down", gemv, set_of(4, &e->mm, &w->wd, &e->dn, &w->sd), GV(D), 1, 1, {1, D, FF, 1, D, 0}},
+        {"residual", P_.add, set_of(3, &e->h, &e->dn, y), G(D / 4), 1, 1, {1}},
+    };
+    memcpy(list + l * NGP, q, sizeof q);
+  }
+  list[NG - 2] = (Pass){"final rmsnorm", P_.rms, set_of(3, &e->gx, &md->gn, &e->xn), 1, 1, 1, {1}};
+  // lm_head: rows 148 KB wide; the 256x1 build reads them at the memory limit, 64x4 at about half
+  // (results/run_decode_lmhead.txt)
+  list[NG - 1] = (Pass){"lm_head", gemv_wide, set_of(4, &e->xn, &md->lmq, &e->logits, &md->lms),
+                        (uint32_t)((VOCAB / 4 + 255) / 256), 1, 1, {1, VOCAB, D, 1, VOCAB, 0}};
+}
+// M tokens at cache positions C .. C+M-1: every pass's token count (push constant 0) and the
+// workgroup counts that grow with it; qkv_post and attention also get the cache position. In the
+// M-token list (M >= 2) the matrix-vector passes take the build for M.
+static void gen_rows(Pass *list, int M, int C, int TC) {
+  for (int i = 0; i < NG; i++) list[i].pc[0] = M;
+  if (M > 1) {
+    for (int l = 0; l < LAYERS; l++) {
+      Pass *q = list + l * NGP;
+      q[1].pl = q[4].pl = q[6].pl = q[7].pl = q[9].pl = P_.gemv_qm[M];
+    }
+    list[NG - 1].pl = P_.gemv_qm_wide[M];
+  }
+  for (int l = 0; l < LAYERS; l++) {
+    Pass *q = list + l * NGP;
+    int pc[6] = {M, C, C + M, 0, TC, 0};
+    memcpy(q[2].pc, pc, sizeof pc);
+    memcpy(q[3].pc, pc, sizeof pc);
+    q[0].gx = q[5].gx = M;      // RMSNorm: one workgroup per row
+    q[2].gx = 20 * M;           // qkv_post: 20 heads' worth of 64 invocations per row
+    q[3].gy = M;                // attention: one workgroup per (head, row)
+    q[8].gx = G(M * FF);        // swiglu
+    q[10].gx = G(M * D / 4);    // residual
+  }
+  list[NG - 2].gx = M;
+}
+
+// Prompt lookup: the up to k tokens that followed the latest earlier occurrence of the last n
+// tokens of h[0..len-1] (n = 3, 2, 1: the longest match first). Returns how many (0: none).
+static int propose(const int32_t *h, int len, int k, int32_t *out) {
+  for (int n = 3; n >= 1; n--)
+    for (int j = len - n - 1; j >= 0; j--) {
+      if (memcmp(h + j, h + len - n, sizeof(int32_t) * n)) continue;
+      int c = 0;
+      while (c < k && j + n + c < len) { out[c] = h[j + n + c]; c++; }
+      return c;
+    }
+  return 0;
+}
 
 static Gen *gen_open(Ctx *c, const char *dir, int TC) {
   if (TC > 7168) { printf("cache capacity %d over attn_decode.comp's TMAX 7168\n", TC); exit(1); }
@@ -558,6 +630,8 @@ static Gen *gen_open(Ctx *c, const char *dir, int TC) {
   e->TC = TC;
   e->cached = calloc(TC, sizeof(int32_t));
   e->reuse_on = 1;
+  e->spec_on = 1;
+  e->spec_k = 3;  // more proposals check fewer than they cost: attention re-reads the cache per row (results/run_spec_vk.txt)
   load_real(&e->md, dir, TC);
   Model *md = &e->md;
   const int M = MT;
@@ -566,38 +640,18 @@ static Gen *gen_open(Ctx *c, const char *dir, int TC) {
   e->xa = make_buf(sizeof(h16) * M * D); e->xb = make_buf(sizeof(h16) * M * D);
   e->lg = make_buf(sizeof(h16) * M * VOCAB);
   prompt_passes(e->pass, md, &e->s, &e->xa, &e->xb, &e->lg);
-  // generation passes, one token: gx -> 36 layers -> gx -> final norm -> lm_head -> logits
+  // generation passes: gx -> 36 layers -> gx -> final norm -> lm_head -> logits, for one token (gp)
+  // or for up to MMAX tokens at once (gpm, a speculative check pass); both use the same buffers, MMAX
+  // rows each (one token uses the first)
   Buf *bs[] = {&e->gx, &e->gy, &e->xn, &e->o, &e->hn, &e->h, &e->dn, &e->att};
-  for (size_t i = 0; i < sizeof bs / sizeof bs[0]; i++) *bs[i] = make_buf(sizeof(h16) * D);
-  e->qkv = make_buf(sizeof(h16) * NQKV); e->qt = make_buf(sizeof(h16) * NH * HD);
-  e->gt = make_buf(sizeof(h16) * FF); e->up = make_buf(sizeof(h16) * FF); e->mm = make_buf(sizeof(h16) * FF);
-  e->logits = make_buf(sizeof(h16) * VOCAB);
-  e->cs = make_buf(sizeof(h16) * HD); e->sn = make_buf(sizeof(h16) * HD);
-  for (int l = 0; l < LAYERS; l++) {
-    LayerW *w = &md->w[l];
-    Buf *x = l % 2 ? &e->gy : &e->gx, *y = l % 2 ? &e->gx : &e->gy;
-    Pass q[NGP] = {
-        {"rmsnorm", P_.rms, set_of(3, x, &w->g1, &e->xn), 1, 1, 1, {1}},
-        {"qkv", P_.gemv_q8, set_of(4, &e->xn, &w->wqkv, &e->qkv, &w->sqkv), GV(NQKV), 1, 1, {1, NQKV, D, 1, NQKV, 0}},
-        {"bias + rotary + cache", P_.qkv, set_of(7, &e->qkv, &w->bqkv, &e->cs, &e->sn, &e->qt, &md->kc[l], &md->vc[l]),
-         20, 1, 1, {1}},
-        {"attention", P_.attn1, set_of(4, &e->qt, &md->kc[l], &md->vc[l], &e->att), NH, 1, 1, {1}},
-        {"o", P_.gemv_q8, set_of(4, &e->att, &w->wo, &e->o, &w->so), GV(D), 1, 1, {1, D, D, 1, D, 0}},
-        {"residual + rmsnorm", P_.rms_add, set_of(5, x, &w->g2, &e->hn, &e->o, &e->h), 1, 1, 1, {1}},
-        {"gate", P_.gemv_q8, set_of(4, &e->hn, &w->wg, &e->gt, &w->sg), GV(FF), 1, 1, {1, FF, D, 1, FF, 0}},
-        {"up", P_.gemv_q8, set_of(4, &e->hn, &w->wu, &e->up, &w->su), GV(FF), 1, 1, {1, FF, D, 1, FF, 0}},
-        {"swiglu", P_.swiglu, set_of(3, &e->gt, &e->mm, &e->up), G(FF), 1, 1, {1}},
-        {"down", P_.gemv_q8, set_of(4, &e->mm, &w->wd, &e->dn, &w->sd), GV(D), 1, 1, {1, D, FF, 1, D, 0}},
-        {"residual", P_.add, set_of(3, &e->h, &e->dn, y), G(D / 4), 1, 1, {1}},
-    };
-    memcpy(e->gp + l * NGP, q, sizeof q);
-  }
-  e->gp[NG - 2] = (Pass){"final rmsnorm", P_.rms, set_of(3, &e->gx, &md->gn, &e->xn), 1, 1, 1, {1}};
-  // lm_head: rows 148 KB wide; the 256x1 build reads them at the memory limit, 64x4 at about half
-  // (results/run_decode_lmhead.txt)
-  e->gp[NG - 1] = (Pass){"lm_head", P_.gemv_q8_wide, set_of(4, &e->xn, &md->lmq, &e->logits, &md->lms),
-                         (uint32_t)((VOCAB / 4 + 255) / 256), 1, 1,
-                         {1, VOCAB, D, 1, VOCAB, 0}};
+  for (size_t i = 0; i < sizeof bs / sizeof bs[0]; i++) *bs[i] = make_buf(sizeof(h16) * MMAX * D);
+  e->qkv = make_buf(sizeof(h16) * MMAX * NQKV); e->qt = make_buf(sizeof(h16) * MMAX * NH * HD);
+  e->gt = make_buf(sizeof(h16) * MMAX * FF); e->up = make_buf(sizeof(h16) * MMAX * FF);
+  e->mm = make_buf(sizeof(h16) * MMAX * FF);
+  e->logits = make_buf(sizeof(h16) * MMAX * VOCAB);
+  e->cs = make_buf(sizeof(h16) * MMAX * HD); e->sn = make_buf(sizeof(h16) * MMAX * HD);
+  gen_passes(e, e->gp, P_.gemv_q8, P_.gemv_q8_wide);
+  gen_passes(e, e->gpm, P_.gemv_qm[2], P_.gemv_qm_wide[2]);  // gen_rows() picks the build for M
   return e;
 }
 
@@ -636,7 +690,14 @@ static int gen_run(Gen *e, const int32_t *ids, int n, int max_new, const int32_t
   e->ncached = n;
   const double t1 = now_ms(), tsp = c->props.limits.timestampPeriod;
   double *gpu = malloc(sizeof(double) * (max_new + 1));
-  int g = 0;
+  int g = 0, passes = 0;
+  int32_t draft[MMAX];
+  // Each pass feeds `next` (chosen, emitted, not yet in the cache) and up to MMAX-1 tokens proposed
+  // by prompt lookup after it; row j's logits choose the token after row j's input. A proposal is
+  // kept while it is the token the model chooses there (pick_token_spec: identical to one token per
+  // pass when greedy, the same distribution when sampling); the first refused one is replaced by
+  // the model's choice, which becomes `next`. Cache entries written for refused proposals lie past
+  // the cache length and are overwritten by the next pass before anything reads them.
   for (;;) {
     g++;
     seen[next >> 3] |= 1 << (next & 7);
@@ -647,32 +708,44 @@ static int gen_run(Gen *e, const int32_t *ids, int n, int max_new, const int32_t
     const int C = n + g - 1;  // position of the token being fed
     e->cached[C] = next;      // its K/V lands in the cache at C
     e->ncached = C + 1;
+    int k = e->spec_on ? propose(e->cached, C + 1, e->spec_k, draft) : 0;
+    if (k > max_new - g) k = max_new - g;  // proposals past max_new could never be emitted
+    const int M = k + 1;
     embed(md, next, e->gx.map);
-    rotary_rows(&e->cs, &e->sn, C, 1);
-    for (int l = 0; l < LAYERS; l++) {  // cache position and length for this token
-      Pass *q = e->gp + l * NGP;
-      int pc[6] = {1, C, C + 1, 0, TC, 0};
-      memcpy(q[2].pc, pc, sizeof pc);
-      memcpy(q[3].pc, pc, sizeof pc);
-    }
+    for (int j = 0; j < k; j++) embed(md, draft[j], (h16 *)e->gx.map + (size_t)(j + 1) * D);
+    rotary_rows(&e->cs, &e->sn, C, M);
+    Pass *list = M == 1 ? e->gp : e->gpm;
+    gen_rows(list, M, C, TC);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL};
     CHECK(vkBeginCommandBuffer(c->cb, &bi));
     vkCmdResetQueryPool(c->cb, c->qp, 0, 2);
     vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c->qp, 0);
-    record(c->cb, e->gp, NG, c->qp, NG);
+    record(c->cb, list, NG, c->qp, NG);
     CHECK(vkEndCommandBuffer(c->cb));
     submit_wait(c);
     uint64_t ts[2];
     CHECK(vkGetQueryPoolResults(dev, c->qp, 0, 2, sizeof ts, ts, sizeof(uint64_t),
                                 VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
-    gpu[g - 1] = (ts[1] - ts[0]) * tsp / 1e6;
-    // copy out first: the buffer is not host-cached, element-wise reads cost 26 ms (results/run_gen_vk.txt)
-    memcpy(e->lcopy, e->logits.map, sizeof(h16) * VOCAB);
-    next = pick_token(e->lcopy, seen, sp, &rng);
+    gpu[passes++] = (ts[1] - ts[0]) * tsp / 1e6;
+    int done = 0;
+    for (int j = 0;; j++) {
+      // copy out first: the buffer is not host-cached, element-wise reads cost 26 ms (results/run_gen_vk.txt)
+      memcpy(e->lcopy, (h16 *)e->logits.map + (size_t)j * VOCAB, sizeof(h16) * VOCAB);
+      if (j == k) { next = pick_token(e->lcopy, seen, sp, &rng); break; }
+      int t = pick_token_spec(e->lcopy, seen, sp, &rng, draft[j]);
+      if (t != draft[j]) { next = t; break; }
+      g++;  // the proposal is kept: emitted, and already in the cache at C + 1 + j
+      seen[t >> 3] |= 1 << (t & 7);
+      fn(user, t);
+      e->cached[C + 1 + j] = t;
+      e->ncached = C + 2 + j;
+      for (int i = 0; i < nstop; i++) done |= t == stop[i];
+      if (done || g == max_new) { done = 1; break; }
+    }
+    if (done) break;
   }
-  int steps = g - 1;
-  qsort(gpu, steps, sizeof(double), cmp_d);
-  *st = (engine_stats){n, g, t1 - t0, now_ms() - t1, steps ? gpu[steps / 2] : 0, first * M};
+  qsort(gpu, passes, sizeof(double), cmp_d);
+  *st = (engine_stats){n, g, t1 - t0, now_ms() - t1, passes ? gpu[passes / 2] : 0, first * M, passes};
   free(gpu);
   free(seen);
   return g;
@@ -715,8 +788,8 @@ static int run_gen(Ctx *c, const char *dir, const char *ids_path, int max_new, c
   for (int i = 1; i <= g; i++) printf(" %d", out[i]);
   printf("\n");
   if (g > 1)
-    printf("one-token steps: %d; GPU per token median %.1f ms; %.2f s wall -> %.1f tokens/s\n", g - 1,
-           st.step_gpu_ms_med, st.gen_ms / 1e3, (g - 1) / (st.gen_ms / 1e3));
+    printf("%d tokens in %d passes; GPU per pass median %.1f ms; %.2f s wall -> %.1f tokens/s\n", g - 1,
+           st.gen_passes, st.step_gpu_ms_med, st.gen_ms / 1e3, (g - 1) / (st.gen_ms / 1e3));
   if (!(f = fopen(out_path, "wb"))) { printf("cannot write %s\n", out_path); return 1; }
   fwrite(out, 4, g + 1, f);  // count, then the tokens
   fclose(f);
@@ -747,6 +820,55 @@ static int run_reuse(Ctx *c, const char *dir, const char *a_path, const char *b_
   }
   int same = gs[1] == gs[2] && !memcmp(outs[1], outs[2], sizeof(int32_t) * (gs[1] + 1));
   printf("B with reuse vs B read whole: %s\n", same ? "IDENTICAL tokens" : "DIFFERENT tokens");
+  return same ? 0 : 1;
+}
+
+// ---- speculation check: one prompt greedy, one token per pass vs speculative passes ----
+// Greedy, so the tokens must be identical; then the GPU time of one generation pass for M = 1..MMAX
+// tokens at the cache position where the reply ended (the cost of checking M - 1 proposals).
+static double median_ms(Ctx *c, const Pass *p, int np, int runs, double *lo, double *hi, double *wall_med);
+static int run_spec(Ctx *c, const char *dir, const char *ids_path, int max_new) {
+  int32_t n;
+  int32_t *ids = read_ids(ids_path, &n);
+  Gen *e = gen_open(c, dir, 4096);
+  e->reuse_on = 0;  // every run reads the prompt whole: only generation differs
+  const int32_t stop[] = {151643, 151645};
+  const engine_sampling greedy = {0, 1, 1, 1, 0};
+  int32_t *outs[MMAX];
+  int gs[MMAX], same = 1;
+  for (int run = 0; run < MMAX; run++) {  // run 0: one token per pass; run k: up to k proposals
+    e->spec_on = run > 0;
+    e->spec_k = run ? run : 1;
+    outs[run] = calloc(max_new + 1, sizeof(int32_t));
+    engine_stats st;
+    gs[run] = gen_run(e, ids, n, max_new, stop, 2, &greedy, collect, outs[run], &st);
+    printf("%s%d: %3d new tokens in %3d passes (%.2f per pass), GPU per pass median %5.1f ms, %6.0f ms wall\n",
+           run ? "up to proposals " : "one token per pass ", run, gs[run], st.gen_passes,
+           st.gen_passes ? (gs[run] - 1.0) / st.gen_passes : 0, st.step_gpu_ms_med, st.gen_ms);
+    same &= gs[run] == gs[0] && !memcmp(outs[run], outs[0], sizeof(int32_t) * (gs[0] + 1));
+  }
+  printf("tokens: %s\n", same ? "IDENTICAL in every run" : "DIFFERENT");
+  const int C = e->ncached;
+  for (int M = 1; M <= MMAX; M++) {
+    Pass *list = M == 1 ? e->gp : e->gpm;
+    gen_rows(list, M, C, e->TC);
+    double lo, hi, t = median_ms(c, list, NG, 7, &lo, &hi, NULL);
+    printf("  pass of %d token(s) at cache %d: GPU median %5.1f ms (%5.1f .. %5.1f)\n", M, C, t, lo, hi);
+  }
+  // where a pass's time goes: each layer pass over the 36 layers, and the final norm + lm_head
+  printf("  per kernel (36 layers), 1 token vs 2 tokens, GPU median ms:\n");
+  Pass sub[LAYERS];
+  for (int i = 0; i <= NGP; i++) {
+    double tm[2];
+    for (int M = 1; M <= 2; M++) {
+      Pass *list = M == 1 ? e->gp : e->gpm;
+      gen_rows(list, M, C, e->TC);
+      int np = i < NGP ? LAYERS : 2;
+      for (int l = 0; l < np; l++) sub[l] = i < NGP ? list[l * NGP + i] : list[NG - 2 + l];
+      tm[M - 1] = median_ms(c, sub, np, 7, NULL, NULL, NULL);
+    }
+    printf("    %-22s %6.1f %6.1f\n", i < NGP ? e->gp[i].name : "final rmsnorm + lm_head", tm[0], tm[1]);
+  }
   return same ? 0 : 1;
 }
 
@@ -941,7 +1063,7 @@ static void setup(Ctx *c) {
   VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 6 * sizeof(int)};
   VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &dsl, 1, &pcr};
   CHECK(vkCreatePipelineLayout(dev, &pli, NULL, &playout));
-  const uint32_t MAXSETS = 2 * NPASS * LAYERS + 64;  // prompt and generation passes
+  const uint32_t MAXSETS = 3 * NPASS * LAYERS + 64;  // prompt passes and both generation pass lists
   VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, MAXSETS * NB};
   VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, MAXSETS, 1, &ps};
   CHECK(vkCreateDescriptorPool(dev, &dpi, NULL, &dpool));
@@ -963,6 +1085,10 @@ static void setup(Ctx *c) {
                make_pipeline(playout, gemv_q8_64x4_u32_spv, gemv_q8_64x4_u32_spv_len),
                make_pipeline(playout, attn_decode_spv, attn_decode_spv_len),
                make_pipeline(playout, gemv_q8_256x1_u32_spv, gemv_q8_256x1_u32_spv_len)};
+#define QM(m) P_.gemv_qm[m] = make_pipeline(playout, gemv_qm8_64x4_m##m##_spv, gemv_qm8_64x4_m##m##_spv_len); \
+              P_.gemv_qm_wide[m] = make_pipeline(playout, gemv_qm8_256x1_m##m##_spv, gemv_qm8_256x1_m##m##_spv_len);
+  QM(2) QM(3) QM(4) QM(5) QM(6) QM(7) QM(8)
+#undef QM
 
   VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL,
                                  VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, qfam};
@@ -1009,6 +1135,10 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "reuse")) {
     if (argc < 6) { printf("usage: layer_vk reuse <weights dir> <prompt A ids> <prompt B ids> <max new>\n"); return 1; }
     return run_reuse(&c, argv[2], argv[3], argv[4], atoi(argv[5]));
+  }
+  if (argc > 1 && !strcmp(argv[1], "spec")) {
+    if (argc < 5) { printf("usage: layer_vk spec <weights dir> <prompt ids> <max new>\n"); return 1; }
+    return run_spec(&c, argv[2], argv[3], atoi(argv[4]));
   }
   if (argc > 2 && !strcmp(argv[1], "decode")) {
     int bits = !strcmp(argv[2], "fp16") ? 16 : !strcmp(argv[2], "q8") ? 8 : !strcmp(argv[2], "q4") ? 4 : 0;

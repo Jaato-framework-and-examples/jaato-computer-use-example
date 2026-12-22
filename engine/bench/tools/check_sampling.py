@@ -1,7 +1,9 @@
 """Compare the engine's token choice (sampling.h) with a numpy implementation of
 Hugging Face's RepetitionPenalty, Temperature, TopK and TopP logits processors:
 on random logits and repeated-token sets, the same candidate tokens with the
-same probabilities. Compiles sampling.h on the host with cc.
+same probabilities. Then the speculative check's rule (pick_token_spec): for proposals of high, low
+and zero probability, its draws follow the same distribution as pick_token's. Compiles sampling.h on
+the host with cc.
 
 Usage: python -I tools/check_sampling.py
 """
@@ -26,6 +28,12 @@ def build():
 int candidates(const float *logits, const uint8_t *seen, float t, int k, float p, float rp, int *ci, double *pr) {
   engine_sampling sp = {t, k, p, rp, 0};
   return sampling_candidates(logits, seen, &sp, ci, pr);
+}
+void spec_draws(const float *logits, const uint8_t *seen, float t, int k, float p, float rp, int draft, int n,
+                uint64_t seed, int *out) {
+  engine_sampling sp = {t, k, p, rp, seed};
+  uint64_t rng = seed;
+  for (int i = 0; i < n; i++) out[i] = pick_token_spec(logits, seen, &sp, &rng, draft);
 }'''
     d = tempfile.mkdtemp()
     c, so = os.path.join(d, "t.c"), os.path.join(d, "t.so")
@@ -33,6 +41,7 @@ int candidates(const float *logits, const uint8_t *seen, float t, int k, float p
     subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-I", os.path.join(HERE, ".."), c, "-o", so, "-lm"], check=True)
     lib = ctypes.CDLL(so)
     lib.candidates.restype = ctypes.c_int
+    lib.spec_draws.restype = None
     return lib
 
 
@@ -81,7 +90,41 @@ def main():
             worst = max(worst, max(abs(ours[i] - ref[i]) for i in ref))
         print(f"settings {case}: 20 trials checked")
     print(f"candidate sets {'identical' if not bad else f'DIFFER in {bad} trials'}; largest probability difference {worst:.2e}")
-    sys.exit(1 if bad or worst > 1e-5 else 0)
+    spec_bad = check_spec(lib, rng)
+    sys.exit(1 if bad or worst > 1e-5 or spec_bad else 0)
+
+
+def check_spec(lib, rng, n=20000):
+    """pick_token_spec's draws against the candidate distribution, for a proposal of the highest,
+    a low and zero probability: each token's frequency within 5 standard errors (+0.002) of its
+    probability. Greedy: always the highest token. Returns the number of failures."""
+    fails = 0
+    for case in [(2.0, 20, 0.95, 1.05), (1.0, 50, 0.95, 1.0), (0.0, 1, 1.0, 1.05)]:
+        logits = (rng.standard_normal(V) * 3).astype(np.float32)
+        logits[rng.integers(0, V, 30)] += rng.uniform(5, 12, 30).astype(np.float32)
+        seen_ids = np.unique(rng.integers(0, V, 200))
+        seen = np.zeros((V + 7) // 8, np.uint8)
+        np.bitwise_or.at(seen, seen_ids >> 3, (1 << (seen_ids & 7)).astype(np.uint8))
+        ci = (ctypes.c_int * 256)()
+        pr = (ctypes.c_double * 256)()
+        m = lib.candidates(logits.ctypes.data_as(ctypes.c_void_p), seen.ctypes.data_as(ctypes.c_void_p),
+                           ctypes.c_float(case[0]), case[1], ctypes.c_float(case[2]), ctypes.c_float(case[3]), ci, pr)
+        tot = sum(pr[j] for j in range(m))
+        probs = {ci[j]: pr[j] / tot for j in range(m)}
+        outside = next(i for i in range(V) if i not in probs)
+        for label, draft in [("highest", ci[0]), ("lowest kept", ci[m - 1]), ("outside the candidates", outside)]:
+            out = (ctypes.c_int * n)()
+            lib.spec_draws(logits.ctypes.data_as(ctypes.c_void_p), seen.ctypes.data_as(ctypes.c_void_p),
+                           ctypes.c_float(case[0]), case[1], ctypes.c_float(case[2]), ctypes.c_float(case[3]),
+                           draft, n, ctypes.c_uint64(int(rng.integers(1, 2**62))), out)
+            ids, counts = np.unique(np.frombuffer(out, np.int32), return_counts=True)
+            freq = dict(zip(ids.tolist(), (counts / n).tolist()))
+            bad = [i for i in set(freq) | set(probs)
+                   if abs(freq.get(i, 0) - probs.get(i, 0)) > 5 * (probs.get(i, 0) * (1 - probs.get(i, 0)) / n) ** 0.5 + 0.002]
+            fails += bool(bad)
+            print(f"speculative rule, settings {case}, proposal {label} (p={probs.get(draft, 0):.3f}): "
+                  f"{len(probs)} candidates, {'same distribution' if not bad else f'{len(bad)} tokens OFF'}")
+    return fails
 
 
 if __name__ == "__main__":

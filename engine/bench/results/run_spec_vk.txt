@@ -1,0 +1,68 @@
+# Speculative decoding by prompt lookup: layer_vk spec <weights> <prompt ids> <max new> (Mali-G720, 8-bit real weights).
+# Greedy: the tokens must be identical with and without speculation. agent_ids.bin: the agent's system prompt,
+# tool list and a task with a launcher screen (1604 tokens); bt_ids.bin: a chat question (free text).
+# The tablet also held the app's engine (two 3.3 GB copies; swapping), so absolute times are noisy.
+
+## 1. First build: matrix-vector kernel with a runtime row count (MMAX 8, unroll 8), up to 7 proposals
+### agent prompt
+one token per pass  :  64 new tokens in  63 passes (1.00 per pass), GPU per pass median  89.7 ms,   7800 ms wall
+speculative passes  :  64 new tokens in  22 passes (2.86 per pass), GPU per pass median 428.2 ms,   9041 ms wall
+tokens: IDENTICAL
+  pass of 1 token(s) at cache 1668: GPU median  93.9 ms ( 88.6 .. 466.3)
+  pass of 2 token(s) at cache 1668: GPU median 189.0 ms (188.1 .. 1075.1)
+  pass of 3 token(s) at cache 1668: GPU median 560.0 ms (206.9 .. 1188.7)
+  pass of 4 token(s) at cache 1668: GPU median 243.1 ms (230.4 .. 1141.4)
+  pass of 5 token(s) at cache 1668: GPU median 257.7 ms (256.6 .. 260.6)
+  pass of 6 token(s) at cache 1668: GPU median 278.3 ms (277.3 .. 279.6)
+  pass of 7 token(s) at cache 1668: GPU median 305.5 ms (304.3 .. 307.1)
+  pass of 8 token(s) at cache 1668: GPU median 335.9 ms (334.9 .. 338.5)
+### chat prompt
+one token per pass  : 128 new tokens in 127 passes (1.00 per pass), GPU per pass median  75.9 ms,  10556 ms wall
+speculative passes  : 128 new tokens in 121 passes (1.05 per pass), GPU per pass median 186.9 ms,  22359 ms wall
+tokens: IDENTICAL
+  pass of 1 token(s) at cache 164: GPU median  77.5 ms ( 76.0 .. 101.3)
+  pass of 2 token(s) at cache 164: GPU median 162.8 ms (160.7 .. 1013.2)
+  pass of 3 token(s) at cache 164: GPU median 178.5 ms (175.7 .. 864.1)
+  pass of 4 token(s) at cache 164: GPU median 192.9 ms (188.0 .. 1144.6)
+  pass of 5 token(s) at cache 164: GPU median 205.3 ms (202.2 .. 1213.8)
+  pass of 6 token(s) at cache 164: GPU median 219.6 ms (217.8 .. 1244.9)
+  pass of 7 token(s) at cache 164: GPU median 258.3 ms (237.1 .. 1196.1)
+  pass of 8 token(s) at cache 164: GPU median 257.6 ms (255.9 .. 18414.7)
+
+## 2. One matrix-vector build per row count (MR fixed, unroll 32), per-kernel breakdown at 1 vs 2 tokens (36 layers)
+  pass of 1 token(s) at cache 1668: GPU median  88.3 ms ( 87.8 ..  96.0)
+  pass of 2 token(s) at cache 1668: GPU median 113.0 ms (110.5 .. 630.3)
+  pass of 3 token(s) at cache 1668: GPU median 121.0 ms (119.8 .. 1098.3)
+  pass of 4 token(s) at cache 1668: GPU median 130.8 ms (128.8 .. 1120.7)
+  pass of 5 token(s) at cache 1668: GPU median 165.6 ms (164.3 .. 1094.4)
+  pass of 6 token(s) at cache 1668: GPU median 233.9 ms (232.7 .. 1291.0)
+  pass of 7 token(s) at cache 1668: GPU median 277.1 ms (275.6 .. 538.6)
+  pass of 8 token(s) at cache 1668: GPU median 306.4 ms (304.6 .. 1251.1)
+  per kernel (36 layers), 1 token vs 2 tokens, GPU median ms:
+    rmsnorm                   0.3    0.3
+    qkv                       4.9    5.0
+    bias + rotary + cache     0.3    0.3
+    attention                22.1   48.2
+    o                         4.1    3.7
+    residual + rmsnorm        0.4    0.4
+    gate                     20.3   18.8
+    up                       18.8   19.1
+    swiglu                    0.2    0.3
+    down                     18.8   17.9
+    residual                  0.2    0.2
+    final rmsnorm + lm_head    6.8    6.9
+
+## 3. Proposals per pass capped at k (agent prompt, 64 tokens)
+one token per pass 0:  64 new tokens in  63 passes (1.00 per pass), GPU per pass median  88.6 ms,   7722 ms wall
+up to proposals 1:  64 new tokens in  38 passes (1.66 per pass), GPU per pass median 111.9 ms,   5290 ms wall
+up to proposals 2:  64 new tokens in  31 passes (2.03 per pass), GPU per pass median 123.2 ms,   4985 ms wall
+up to proposals 3:  64 new tokens in  28 passes (2.25 per pass), GPU per pass median 130.7 ms,   3926 ms wall
+up to proposals 4:  64 new tokens in  25 passes (2.52 per pass), GPU per pass median 169.1 ms,   4943 ms wall
+up to proposals 5:  64 new tokens in  24 passes (2.62 per pass), GPU per pass median 588.8 ms,   6921 ms wall
+up to proposals 6:  64 new tokens in  23 passes (2.74 per pass), GPU per pass median 566.5 ms,   7506 ms wall
+up to proposals 7:  64 new tokens in  22 passes (2.86 per pass), GPU per pass median 323.8 ms,   8029 ms wall
+tokens: IDENTICAL in every run
+
+Matrix-vector passes now cost the same for 2 tokens as for 1; attention re-reads the cache per row (and per query head),
+so passes of 5+ tokens cost more than the extra kept proposals save. Default cap: 3 proposals (2.25 tokens per pass,
+about half the wall time of one token per pass on this prompt). Free text gains nothing (1.05 tokens per pass).

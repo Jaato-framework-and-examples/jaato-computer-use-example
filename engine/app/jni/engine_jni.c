@@ -41,8 +41,8 @@ JNIEXPORT jdoubleArray JNICALL Java_com_jaato_maliengine_Engine_nativeGenerate(J
   int g = engine_generate((const int32_t *)pi, n, max_new, (const int32_t *)ps, ns, &sp, on_token, &s, &st);
   (*env)->ReleaseIntArrayElements(env, ids, pi, JNI_ABORT);
   (*env)->ReleaseIntArrayElements(env, stop, ps, JNI_ABORT);
-  jdouble out[5] = {g, st.prompt_ms, st.gen_ms, st.step_gpu_ms_med, st.prompt_reused};
-  jdoubleArray a = (*env)->NewDoubleArray(env, 5);
-  (*env)->SetDoubleArrayRegion(env, a, 0, 5, out);
+  jdouble out[6] = {g, st.prompt_ms, st.gen_ms, st.step_gpu_ms_med, st.prompt_reused, st.gen_passes};
+  jdoubleArray a = (*env)->NewDoubleArray(env, 6);
+  (*env)->SetDoubleArrayRegion(env, a, 0, 6, out);
   return a;
 }

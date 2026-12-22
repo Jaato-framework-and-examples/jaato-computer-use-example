@@ -24,9 +24,10 @@ typedef void (*engine_token_fn)(void *user, int32_t token);  // called for every
 typedef struct {
   int prompt_tokens, new_tokens;
   double prompt_ms;         // reading the prompt, wall
-  double gen_ms;            // the one-token steps, wall
-  double step_gpu_ms_med;   // GPU time of one step, median
+  double gen_ms;            // the generation passes, wall
+  double step_gpu_ms_med;   // GPU time of one generation pass, median
   int prompt_reused;        // prompt tokens whose cache was reused from the last call (not read again)
+  int gen_passes;           // generation passes: new_tokens - 1 without speculation, fewer with it
 } engine_stats;
 
 // Loads the weights from dir and sizes the KV cache for ctx_tokens positions

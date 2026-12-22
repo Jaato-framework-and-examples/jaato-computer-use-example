@@ -1,27 +1,27 @@
 #version 450
 #include "layer_common.glsl"
-// Attention for one new token (generation) at position C, over cache positions
-// 0..C (p.T = C + 1 valid). One workgroup per query head: scores in fp32 into
-// shared memory (neighbouring invocations read neighbouring positions of Kt),
-// softmax, then the weighted sum of V, two halves of the positions per output
-// dimension, added through shared memory. q comes from qkv_post.comp with M = 1
-// (already scaled by 1/sqrt(128)); the output is the o projection's input [NH*HD].
-// The cache capacity is at most TMAX positions.
+// Attention for M new tokens (generation: M = 1, or a speculative check pass) at positions
+// C .. C+M-1; row m attends to cache positions 0..C+m. One workgroup per (query head, row):
+// scores in fp32 into shared memory (neighbouring invocations read neighbouring positions of
+// Kt), softmax, then the weighted sum of V, two halves of the positions per output dimension,
+// added through shared memory. q comes from qkv_post.comp (already scaled by 1/sqrt(128)); the
+// output is the o projection's input [NH*HD][M]. The cache capacity is at most TMAX positions.
 #define TMAX 7168
 layout(local_size_x = 256) in;
-layout(std430, binding = 0) readonly buffer BQ { float16_t Q[]; };   // [NKV][HD][8] (M = 1)
+layout(std430, binding = 0) readonly buffer BQ { float16_t Q[]; };   // [NKV][HD][(NH/NKV)*M]
 layout(std430, binding = 1) readonly buffer BK { float16_t K[]; };   // [NKV][HD][TC]
 layout(std430, binding = 2) readonly buffer BV { float16_t V[]; };   // [NKV][TC][HD]
-layout(std430, binding = 3) writeonly buffer BO { float16_t O[]; };  // [NH * HD]
+layout(std430, binding = 3) writeonly buffer BO { float16_t O[]; };  // [NH * HD][M]
 shared float s[TMAX];
 shared float q[HD];
 shared float red[256];
 void main() {
-  int h = int(gl_WorkGroupID.x), t0 = int(gl_LocalInvocationID.x), G = NH / NKV, kv = h / G;
-  if (t0 < HD) q[t0] = float(Q[(kv * HD + t0) * G + h % G]);
+  int h = int(gl_WorkGroupID.x), m = int(gl_WorkGroupID.y), t0 = int(gl_LocalInvocationID.x), G = NH / NKV,
+      kv = h / G, T = p.C + m + 1;
+  if (t0 < HD) q[t0] = float(Q[(kv * HD + t0) * (G * p.M) + (h % G) * p.M + m]);
   barrier();
   float mx = -1e30;
-  for (int t = t0; t < p.T; t += 256) {
+  for (int t = t0; t < T; t += 256) {
     float a = 0.0;
     for (int i = 0; i < HD; i++) a += q[i] * float(K[(kv * HD + i) * p.TC + t]);
     s[t] = a;
@@ -36,7 +36,7 @@ void main() {
   mx = red[0];
   barrier();
   float sum = 0.0;
-  for (int t = t0; t < p.T; t += 256) {
+  for (int t = t0; t < T; t += 256) {
     float e = exp(s[t] - mx);
     s[t] = e;
     sum += e;
@@ -51,8 +51,8 @@ void main() {
   barrier();
   int dim = t0 % HD, half_ = t0 / HD;  // two halves of the positions per dimension
   float acc = 0.0;
-  for (int t = half_; t < p.T; t += 2) acc += s[t] * float(V[(kv * p.TC + t) * HD + dim]);
+  for (int t = half_; t < T; t += 2) acc += s[t] * float(V[(kv * p.TC + t) * HD + dim]);
   red[t0] = acc;
   barrier();
-  if (t0 < HD) O[h * HD + t0] = float16_t((red[t0] + red[t0 + HD]) * inv);
+  if (t0 < HD) O[(h * HD + t0) * p.M + m] = float16_t((red[t0] + red[t0 + HD]) * inv);
 }
