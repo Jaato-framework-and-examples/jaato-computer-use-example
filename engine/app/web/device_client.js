@@ -19,7 +19,7 @@ addEventListener('message', (e) => {
     }
   } else if (m.bridge === 'unsent') {
     const id = JSON.parse(m.frame).id, p = devicePending.get(id);
-    if (p) { devicePending.delete(id); p.reject(new Error('not connected: is the accessibility service enabled and CONNECT on?')); }
+    if (p) { devicePending.delete(id); p.reject(new Error('not connected: is the accessibility service on and control allowed?')); }
   }
 });
 function deviceConnect() {

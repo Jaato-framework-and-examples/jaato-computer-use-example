@@ -118,7 +118,7 @@ class BridgeAccessibilityService : AccessibilityService(), LocalChannel.Listener
     }
 
     /**
-     * Apply the persisted CONNECT/DISCONNECT desire. Called by [BridgeConsoleActivity] when the operator
+     * Apply the persisted CONNECT/DISCONNECT desire. Called by the Mali engine app's control bar (MainActivity) when the operator
      * taps a button; also honoured at service start. DISCONNECT is a persistent kill switch.
      */
     fun applyConnectionDesire() {
@@ -134,7 +134,7 @@ class BridgeAccessibilityService : AccessibilityService(), LocalChannel.Listener
 
     // -----------------------------------------------------------------------
     // Consent (device design §13) — operator authorization for scope widenings.
-    // Called from the notification actions ([ConsentReceiver]) and the console ([BridgeConsoleActivity]).
+    // Called from the notification actions ([ConsentReceiver]) and the control bar (com.jaato.maliengine.MainActivity).
     // -----------------------------------------------------------------------
 
     /** Operator allowed the pending widening [generation]. */
@@ -357,7 +357,7 @@ class BridgeAccessibilityService : AccessibilityService(), LocalChannel.Listener
     // it is the thing that actually grants foreground importance).
 
     companion object {
-        /** Live service instance so [BridgeConsoleActivity] can signal CONNECT/DISCONNECT. Null when not running. */
+        /** Live service instance so the control bar can signal CONNECT/DISCONNECT. Null when not running. */
         @Volatile
         var instance: BridgeAccessibilityService? = null
             private set

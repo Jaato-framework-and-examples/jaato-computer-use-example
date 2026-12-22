@@ -8,7 +8,7 @@
   <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
   <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher"
       android:allowBackup="false">
-    <activity android:name=".MainActivity" android:exported="true"
+    <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
         android:configChanges="orientation|screenSize|keyboardHidden">
       <intent-filter>
@@ -22,16 +22,9 @@
           android:value="Keeps the on-device language model and its agent running while the apps it operates are in front." />
     </service>
 
-    <!-- android-bridge's code, copied in (package com.jaato.a11ybridge): its operator console, the
-         consent notification receiver, and the accessibility service, whose transport is the
-         in-app LocalChannel to MainActivity's page. -->
-    <activity android:name="com.jaato.a11ybridge.BridgeConsoleActivity" android:exported="true"
-        android:label="@string/console_name" android:theme="@android:style/Theme.Material.Light">
-      <intent-filter>
-        <action android:name="android.intent.action.MAIN" />
-        <category android:name="android.intent.category.LAUNCHER" />
-      </intent-filter>
-    </activity>
+    <!-- android-bridge's code, copied in (package com.jaato.a11ybridge): the consent notification
+         receiver and the accessibility service, whose transport is the in-app LocalChannel to
+         MainActivity's page. Its operator console is replaced by MainActivity's control bar. -->
     <receiver android:name="com.jaato.a11ybridge.ConsentReceiver" android:exported="false" />
     <service android:name="com.jaato.a11ybridge.BridgeAccessibilityService" android:exported="false"
         android:label="@string/service_label"

@@ -16,10 +16,20 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.graphics.Insets;
 import android.view.WindowInsets;
-import android.widget.FrameLayout;
 import android.util.Base64;
 import android.graphics.Bitmap;
+import com.jaato.a11ybridge.BridgeAccessibilityService;
+import com.jaato.a11ybridge.state.BridgeStatus;
+import com.jaato.a11ybridge.state.Prefs;
 import com.jaato.a11ybridge.transport.LocalChannel;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.provider.Settings;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
@@ -40,6 +50,12 @@ import java.util.concurrent.Executors;
  * service's in-app LocalChannel, send(frame) passes a protocol frame to the service, and the
  * service's frames arrive as bridgeFrame(text) / bridgeBinary(base64) calls. The page passes both
  * on to its worker (engine_bridge.js).
+ *
+ * Above the page, a native control bar (it keeps working whatever the page or the model does):
+ * the device-control status (tap: Accessibility settings, when the service is off), Stop / Allow
+ * control (android-bridge's persisted CONNECT/DISCONNECT desire as a kill switch; stopping also
+ * revokes every approved app), Revoke app access, and the overlay grant for the centre-screen
+ * consent prompt while it is missing. It replaces android-bridge's console screen.
  */
 public class MainActivity extends Activity {
   static final String TAG = "MaliEngine";
@@ -51,6 +67,15 @@ public class MainActivity extends Activity {
   private final ExecutorService engineThread = Executors.newSingleThreadExecutor();
   private final Handler main = new Handler(Looper.getMainLooper());
   private final PageLink pageLink = new PageLink();
+  private TextView statusView;
+  private Button controlBtn, overlayBtn;
+  private final Runnable tick = new Runnable() {
+    @Override
+    public void run() {
+      updateBar();
+      main.postDelayed(this, 1000);
+    }
+  };
 
   @Override
   protected void onCreate(Bundle state) {
@@ -111,9 +136,12 @@ public class MainActivity extends Activity {
     web.addJavascriptInterface(new Bridge(), "MaliEngine");
     web.addJavascriptInterface(new DeviceBridge(), "MaliBridge");
     // targetSdk 35 draws edge to edge, and a WebView ignores its own padding: pad a container
-    // by the system bars instead, so the page starts below the status bar
-    FrameLayout root = new FrameLayout(this);
-    root.addView(web);
+    // by the system bars instead, so the bar and the page start below the status bar
+    LinearLayout root = new LinearLayout(this);
+    root.setOrientation(LinearLayout.VERTICAL);
+    root.addView(controlBar(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT));
+    root.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     root.setOnApplyWindowInsetsListener((v, insets) -> {
       Insets b = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
       v.setPadding(b.left, b.top, b.right, b.bottom);
@@ -122,6 +150,82 @@ public class MainActivity extends Activity {
     setContentView(root);
     String page = getIntent().getStringExtra("page");
     web.loadUrl(ORIGIN + (page != null ? page : "index.html"));
+  }
+
+  private LinearLayout controlBar() {
+    int pad = (int) (8 * getResources().getDisplayMetrics().density);
+    LinearLayout bar = new LinearLayout(this);
+    bar.setOrientation(LinearLayout.HORIZONTAL);
+    bar.setPadding(pad, pad / 2, pad, pad / 2);
+    statusView = new TextView(this);
+    statusView.setOnClickListener(v -> {
+      if (!isServiceEnabled()) startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+    });
+    bar.addView(statusView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    controlBtn = new Button(this);
+    controlBtn.setOnClickListener(v -> {
+      boolean stop = Prefs.INSTANCE.connectDesired(this);
+      Prefs.INSTANCE.setConnectDesired(this, !stop);
+      BridgeAccessibilityService svc = BridgeAccessibilityService.Companion.getInstance();
+      if (svc != null) {
+        if (stop) svc.onRevokeConsent();  // stopping also withdraws every approved app
+        svc.applyConnectionDesire();
+      }
+      updateBar();
+    });
+    bar.addView(controlBtn);
+    Button revoke = new Button(this);
+    revoke.setText("Revoke app access");
+    revoke.setOnClickListener(v -> {
+      BridgeAccessibilityService svc = BridgeAccessibilityService.Companion.getInstance();
+      if (svc != null) svc.onRevokeConsent();
+    });
+    bar.addView(revoke);
+    overlayBtn = new Button(this);
+    overlayBtn.setText("Show consent prompts centre-screen");
+    overlayBtn.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+        Uri.parse("package:" + getPackageName()))));
+    bar.addView(overlayBtn);
+    return bar;
+  }
+
+  /** android-bridge's console status, for the bar: stopped / service off / waiting / active. */
+  private void updateBar() {
+    boolean desired = Prefs.INSTANCE.connectDesired(this);
+    boolean enabled = isServiceEnabled();
+    controlBtn.setText(desired ? "Stop control" : "Allow control");
+    overlayBtn.setVisibility(Settings.canDrawOverlays(this) ? android.view.View.GONE : android.view.View.VISIBLE);
+    String s;
+    if (!enabled) s = "Device control: accessibility service off (tap to open Settings)";
+    else if (!desired) s = "Device control: stopped";
+    else if (BridgeStatus.INSTANCE.get() == BridgeStatus.Conn.CONNECTED) s = "Device control: active, for the apps you approve";
+    else s = "Device control: waiting for the page";
+    statusView.setText(s);
+  }
+
+  /** Whether this app's accessibility service is switched on (android-bridge's console check). */
+  private boolean isServiceEnabled() {
+    String on = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+    if (on == null) return false;
+    String component = getPackageName() + "/" + BridgeAccessibilityService.class.getName();
+    for (String c : on.split(":")) if (c.equalsIgnoreCase(component)) return true;
+    return false;
+  }
+
+  @Override
+  protected void onResume() {
+    super.onResume();
+    // the consent prompt and the status notification need it (android-bridge's console asked too)
+    if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+      requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1001);
+    }
+    main.post(tick);
+  }
+
+  @Override
+  protected void onPause() {
+    super.onPause();
+    main.removeCallbacks(tick);
   }
 
   /**

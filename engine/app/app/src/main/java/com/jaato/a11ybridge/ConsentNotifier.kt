@@ -27,7 +27,7 @@ object ConsentNotifier {
         ensureChannel(ctx)
         val labels = AppLabels.list(ctx, pending)
         val open = PendingIntent.getActivity(
-            ctx, 0, Intent(ctx, BridgeConsoleActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+            ctx, 0, Intent(ctx, com.jaato.maliengine.MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         val notif = Notification.Builder(ctx, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_bridge)

@@ -2,7 +2,7 @@ importScripts('device_client.js');
 const log = (s) => postMessage({log: s});
 (async () => {
   deviceOnEvent((ev, data) => log(`event ${ev}: ${JSON.stringify(data).slice(0, 200)}`));
-  log('worker: connecting (waits until the accessibility service is enabled and CONNECT is on)');
+  log('worker: connecting (waits until the accessibility service is on and control is allowed)');
   let t = performance.now();
   const hello = await deviceConnect();
   log(`hello in ${(performance.now() - t).toFixed(0)} ms: platform ${hello.platform}, sdk ${hello.androidSdk}, ` +
