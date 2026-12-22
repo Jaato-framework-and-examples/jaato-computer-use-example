@@ -32,6 +32,8 @@ spv gemm_reg gemm_reg_8x4_mf -DTM=8 -DTN=4 -DBK=32 -DM_FAST
 spv gemm_reg gemm_reg_8x8_mf -DTM=8 -DTN=8 -DBK=32 -DM_FAST
 spv gemm_reg_flat gemm_reg_flat -DBK=32
 spv gemm_splitk gemm_splitk_8x4 -DTM=8 -DTN=4 -DBK=32
+spv gemm_splitk gemm_splitk_8x4_q8 -DTM=8 -DTN=4 -DBK=32 -DWQ8
+spv gemm_reg gemm_reg_8x4_mf_q8 -DTM=8 -DTN=4 -DBK=32 -DM_FAST -DWQ8
 spv reduce_splitk reduce_splitk
 spv rmsnorm_t rmsnorm_t
 spv rmsnorm_t rmsnorm_t_add -DADD

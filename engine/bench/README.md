@@ -14,7 +14,8 @@ heads of 128, MLP 11008, vocabulary 151936).
 **The NPU cannot hold the whole model**, and reloading layers costs too much to
 work around that. **The GPU can** (sections 8-11): it reads a 3200-token prompt
 through all 36 layers in about 20 s and generates 7.5-8 tokens/s from the same
-fp16 weights (projections only); q8 weights would give 11.6 tokens/s.
+fp16 weights (projections only). One 8-bit copy of the weights (3.28 GB)
+serves both at the same prompt speed and 11.6 tokens/s (section 12).
 See [Where this leaves the design](#where-this-leaves-the-design).
 
 ## Contents
@@ -24,7 +25,7 @@ See [Where this leaves the design](#where-this-leaves-the-design).
 | `nnapi_probe.c` | Lists the NNAPI devices a native binary can use; times one FULLY_CONNECTED (2048 -> 11008) on each, int8 and fp16, checked against a CPU reference |
 | `layer_nnapi.c` | One whole Qwen2.5-3B layer as a single NNAPI graph, with modes for every experiment below (`ablation`, `interleave`, `overhead`, `fp16`, `fp16check`, `pipeline`, `swaptest`) |
 | `attn_nnapi.c` | Attention alone (128 queries over 3200 keys), in variants that isolate each step |
-| `layer_vk.c`, `shaders/` | Qwen2.5-3B on the GPU (Vulkan, fp16): one layer timed per pass and checked against the same reference as `layer_nnapi.c`; or all 36 layers over a whole prompt (`model` mode); or one generated token's weight reads in fp16, q8 or q4 (`decode` mode) |
+| `layer_vk.c`, `shaders/` | Qwen2.5-3B on the GPU (Vulkan, fp16): one layer timed per pass and checked against the same reference as `layer_nnapi.c`; or all 36 layers over a whole prompt (`model` mode); or one generated token's weight reads in fp16, q8 or q4 (`decode` mode); `q8` makes the layer and model modes read 8-bit projection weights |
 | `qwen_ref.h`, `vk_util.h` | Shared by the above: test weights and float reference layer; Vulkan setup |
 | `vk_probe.c`, `shaders/` | GPU (Mali-G720) through Vulkan compute: peak fp16 arithmetic, peak read bandwidth, and fp16 matrix-multiply kernels at the same shape as `nnapi_probe.c` |
 | `gemv_q4.c` | CPU generation kernel: 4-bit weights x int8 activations with ARM `sdot`, OpenMP; plus a memory-bandwidth test |
@@ -385,6 +386,37 @@ Best workgroup per format (threads along outputs x slices of the inputs):
 - Not measured: reading the prompt from q8 or q4 weights (the matrix multiply
   must unpack them), and a whole generation step with attention.
 
+### 12. The prompt read from 8-bit weights: as fast as fp16, half the memory (`results/run_q8_prompt_vk.txt`)
+
+`layer_vk ... q8` makes the five projections of every layer read 8-bit weights
+(the same `quantise()` format as `decode q8`, one fp16 scale per 32 inputs and
+output), converted to fp16 as the matrix kernels load them (`shaders/wload.glsl`,
+`-DWQ8` builds of `gemm_reg.comp` and `gemm_splitk.comp`; scales loaded once
+per 32-input block). Attention's matrix passes still read the fp16 KV cache.
+
+| | fp16 weights | 8-bit weights |
+|---|---|---|
+| one layer, cache 3072 (median of 10) | 25.2 ms | 24.1 ms |
+| one layer, empty cache | 18.0 ms (17.3-21.2) | 21.1 ms (17.2-24.2) |
+| one layer vs float reference, worst of 6 rows at 3072 | cosine 0.99999 | cosine 0.99996, relative error 0.0087 |
+| 36 layers, 3200-token prompt | 18.43 / 19.04 s (168-174 tok/s) | 18.56 / 18.92 / 19.10 s (168-172 tok/s) |
+| projection weights for 36 layers | 5.55 GB | 2.95 GB |
+| MemAvailable used by loading | 5.07 GB | 2.69 GB |
+
+- The prompt matrix multiplies are limited by arithmetic, and converting the
+  weights did not slow them down measurably: the differences are within the
+  run-to-run spread.
+- The 8-bit run went first (3 reads, then 2 fp16 reads); AP temperature
+  29.4 -> 47.2 -> 48.9 C, thermal status 0 throughout.
+- The test weights are int8 with one scale per matrix, so this check shows the
+  kernels are right, not the quantisation error on the real model. On real
+  weights, int8 per channel (coarser than per 32 inputs) measured KL 0.002,
+  top-1 97.5% (section 6).
+
+**So one 8-bit copy (3.28 GB with the lm_head) serves both paths**: about 170
+tokens/s reading the prompt and 11.6 tokens/s generating (section 11, weight
+reads only), leaving about 2 GB more memory than fp16.
+
 ## Where this leaves the design
 
 | Part | Measured choice |
@@ -406,7 +438,8 @@ Open options for the layers that do not fit:
   need about 19 s per step just to swap the rest. Gate + up (12-13 ms per
   layer) is the largest remaining cost. Generation (section 11): 7.5-8
   tokens/s on the same fp16 weights, at the memory limit; q8 weights would
-  give 11.6 and leave 2 GB more memory, if the prompt can be read from them.
+  give 11.6 and leave 2 GB more memory; the prompt reads from them as fast
+  as from fp16 (section 12).
   Not measured: real weights (timing does not depend on values).
 - **A smaller model entirely on the NPU**: Qwen2.5-1.5B needs about 2.6 GB
   fp16, over the limit; Qwen2.5-0.5B (about 1 GB) fits, but may be too weak to

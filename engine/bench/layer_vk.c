@@ -22,9 +22,11 @@
 // Weights are the random test layer of qwen_ref.h (same as layer_nnapi.c), in
 // fp16; in model mode every layer holds its own copy of them. Cached keys in
 // single-layer mode use KMAG so attention is peaked and a wrong scale shows.
+// With q8 the projections read 8-bit weights quantised from those (one fp16
+// scale per 32 inputs and output), converted to fp16 as the kernels load them.
 //
-// Run: adb shell /data/local/tmp/layer_vk [runs] [cache lengths ...] [softmax-diag]   (e.g. 10 0 3072)
-//      adb shell /data/local/tmp/layer_vk model <chunks> <repeats>                     (e.g. model 25 3)
+// Run: adb shell /data/local/tmp/layer_vk [runs] [cache lengths ...] [softmax-diag] [q8]   (e.g. 10 0 3072)
+//      adb shell /data/local/tmp/layer_vk model <chunks> <repeats> [q8]                (e.g. model 25 3)
 //      adb shell /data/local/tmp/layer_vk decode fp16|q8|q4 [runs]   (one token's weight reads, M = 1)
 // softmax-diag also times the softmax pass alone and diagnostic builds of it
 // (reads only; transposed output, and its writes alone) on each configuration's scores.
@@ -101,9 +103,57 @@ static void bias_to(h16 *dst, int off, const QW *w) {
   for (int r = 0; r < w->rows; r++) dst[off + r] = (h16)(w->bias[r] * S_ACT * w->ws);
 }
 
+// A projection's weights in the form a kernel reads: fp16 Wkn, or 8/4-bit with scales.
+typedef struct { int K, N; Buf w, sc; } DW;  // sc only for q8 / q4
+typedef struct { const h16 *w; int N; } F16At;
+static double f16_at(const void *c, int k, int n) { const F16At *f = c; return (double)f->w[(size_t)k * f->N + n]; }
+typedef struct { const uint32_t *q; const h16 *sc; int N, bits; } QAt;
+static double q_at(const void *c, int k, int n) {
+  const QAt *f = c;
+  int per = 32 / f->bits;  // outputs per uint
+  uint32_t u = f->q[(size_t)k * (f->N / per) + n / per];
+  int sh = (n % per) * f->bits, v;
+  if (f->bits == 8) v = (int8_t)(u >> sh);
+  else v = (int)((u >> sh) & 15u) - 8;
+  return v * (double)f->sc[(size_t)(k / 32) * f->N + n];
+}
+// Quantise Wkn[K][N] fp16 to `bits` (8 or 4) per 32-input group, symmetric.
+static DW quantise(const h16 *w, int K, int N, int bits) {
+  DW d = {K, N, make_buf((size_t)K * N * bits / 8), make_buf(sizeof(h16) * (size_t)(K / 32) * N)};
+  const int per = 32 / bits, qmax = bits == 8 ? 127 : 7;
+  uint32_t *q = d.w.map;
+  h16 *sc = d.sc.map;
+  memset(q, 0, d.w.size);
+  for (int g = 0; g < K / 32; g++)
+    for (int n = 0; n < N; n++) {
+      float m = 0;
+      for (int k = g * 32; k < g * 32 + 32; k++) m = fmaxf(m, fabsf((float)w[(size_t)k * N + n]));
+      h16 s = (h16)(m / qmax);
+      sc[(size_t)g * N + n] = s;
+      float inv = (float)s ? 1.0f / (float)s : 0.0f;
+      for (int k = g * 32; k < g * 32 + 32; k++) {
+        int v = (int)lrintf((float)w[(size_t)k * N + n] * inv);
+        v = v > qmax ? qmax : v < -qmax ? -qmax : v;
+        uint32_t bitsv = bits == 8 ? (uint32_t)(v & 255) : (uint32_t)(v + 8);
+        q[(size_t)k * (N / per) + n / per] |= bitsv << ((n % per) * bits);
+      }
+    }
+  return d;
+}
+static DW dw_clone(const DW *s) {
+  DW d = {s->K, s->N, make_buf(s->w.size), s->sc.size ? make_buf(s->sc.size) : (Buf){0}};
+  memcpy(d.w.map, s->w.map, s->w.size);
+  if (s->sc.size) memcpy(d.sc.map, s->sc.map, s->sc.size);
+  return d;
+}
+
 // One layer's weights: q|k|v fused (2048 -> 2560); gate and up separate (fused
-// 2048 -> 22016 measured 14.3-14.7 ms, against 11.6-13.0 ms as two).
-typedef struct { Buf wqkv, bqkv, wo, wg, wu, wd, g1, g2; } LayerW;
+// 2048 -> 22016 measured 14.3-14.7 ms, against 11.6-13.0 ms as two). In 8-bit
+// mode (Q8) the five matrices hold quantised weights (quantise()) and s* their
+// scales; in fp16 the s* buffers are empty.
+static int Q8;
+typedef struct { Buf wqkv, bqkv, wo, wg, wu, wd, g1, g2, sqkv, so, sg, su, sd; } LayerW;
+#define NLW 13
 static LayerW make_weights(void) {
   LayerW w = {make_buf(sizeof(h16) * (size_t)D * NQKV), make_buf(sizeof(h16) * NQKV),
               make_buf(sizeof(h16) * (size_t)D * D),    make_buf(sizeof(h16) * (size_t)D * FF),
@@ -125,10 +175,27 @@ static void fill_weights(LayerW *w, const Layer *L) {
   memcpy(w->g1.map, L->g1, sizeof(h16) * D);
   memcpy(w->g2.map, L->g2, sizeof(h16) * D);
 }
-static void copy_weights(LayerW *dst, const LayerW *src) {
+// The 8-bit form of an fp16 layer (bias and gains stay fp16); f's matrices are freed.
+static LayerW to_q8(LayerW *f) {
+  DW qkv = quantise(f->wqkv.map, D, NQKV, 8), o = quantise(f->wo.map, D, D, 8), g = quantise(f->wg.map, D, FF, 8),
+     u = quantise(f->wu.map, D, FF, 8), d = quantise(f->wd.map, FF, D, 8);
+  Buf *m[5] = {&f->wqkv, &f->wo, &f->wg, &f->wu, &f->wd};
+  for (int i = 0; i < 5; i++) { vkDestroyBuffer(dev, m[i]->buf, NULL); vkFreeMemory(dev, m[i]->mem, NULL); }
+  return (LayerW){qkv.w, f->bqkv, o.w, g.w, u.w, d.w, f->g1, f->g2, qkv.sc, o.sc, g.sc, u.sc, d.sc};
+}
+static LayerW clone_weights(const LayerW *src) {
+  LayerW dst;
   const Buf *s = &src->wqkv;
-  Buf *d = &dst->wqkv;
-  for (int i = 0; i < 8; i++) memcpy(d[i].map, s[i].map, s[i].size);
+  Buf *d = &dst.wqkv;
+  for (int i = 0; i < NLW; i++) {
+    d[i] = s[i].size ? make_buf(s[i].size) : (Buf){0};
+    if (s[i].size) memcpy(d[i].map, s[i].map, s[i].size);
+  }
+  return dst;
+}
+static double matrix_bytes(const LayerW *w) {
+  return (double)w->wqkv.size + w->wo.size + w->wg.size + w->wu.size + w->wd.size + w->sqkv.size + w->so.size +
+         w->sg.size + w->su.size + w->sd.size;
 }
 
 // Activations of one step, shared by all layers; sized for a cache of capacity TC.
@@ -148,16 +215,19 @@ static Scratch make_scratch(int TC) {
 }
 
 typedef struct {
-  VkPipeline rms, rms_add, split, reduce, gemm, qkv, scores, sm_stats, sm_tp, reduce_t, swiglu, add;
+  VkPipeline rms, rms_add, split, reduce, gemm, qkv, scores, sm_stats, sm_tp, reduce_t, swiglu, add, split_q8, gemm_q8;
 } Pipes;
 static Pipes P_;
 
 // The 18 passes of one layer: x -> y, with KV cache kc (Kt[kv][dim][TC]) and vc (V[kv][TC][dim]).
 // Descriptor sets are made here once; pass_sizes() sets what changes with the cache length.
 static void layer_passes(Pass *pass, LayerW *w, Scratch *s, Buf *x, Buf *y, Buf *kc, Buf *vc) {
+  // projections read 8-bit weights in Q8 mode (binding 3: their scales); attention's matrix passes stay fp16
+  const VkPipeline SPLIT = Q8 ? P_.split_q8 : P_.split, GEMM = Q8 ? P_.gemm_q8 : P_.gemm;
+#define SC(b) ((b).size ? &(b) : &dummy)
   Pass p[NPASS] = {
       {"rmsnorm", P_.rms, set_of(3, x, &w->g1, &s->xnT)},
-      {"qkv proj (split-K 4)", P_.split, set_of(3, &s->xnT, &w->wqkv, &s->P)},
+      {"qkv proj (split-K 4)", SPLIT, set_of(4, &s->xnT, &w->wqkv, &s->P, SC(w->sqkv))},
       {"qkv reduce", P_.reduce, set_of(3, &dummy, &s->P, &s->qkv)},
       {"bias + rotary + cache", P_.qkv, set_of(7, &s->qkv, &w->bqkv, &s->cs, &s->sn, &s->qt, kc, vc)},
       {"attn scores Q.K^T", P_.scores, set_of(3, &s->qt, kc, &s->sc)},
@@ -165,13 +235,13 @@ static void layer_passes(Pass *pass, LayerW *w, Scratch *s, Buf *x, Buf *y, Buf 
       {"attn softmax transpose", P_.sm_tp, set_of(3, &s->sc, &s->st, &s->pt)},
       {"attn scores.V (split-K 4)", P_.split, set_of(3, &s->pt, vc, &s->P)},
       {"attn reduce", P_.reduce_t, set_of(3, &dummy, &s->P, &s->attT)},
-      {"o proj (split-K 4)", P_.split, set_of(3, &s->attT, &w->wo, &s->P)},
+      {"o proj (split-K 4)", SPLIT, set_of(4, &s->attT, &w->wo, &s->P, SC(w->so))},
       {"o reduce", P_.reduce, set_of(3, &dummy, &s->P, &s->o)},
       {"residual + rmsnorm", P_.rms_add, set_of(5, x, &w->g2, &s->hnT, &s->o, &s->h)},
-      {"gate proj", P_.gemm, set_of(3, &s->hnT, &w->wg, &s->gt)},
-      {"up proj", P_.gemm, set_of(3, &s->hnT, &w->wu, &s->up)},
+      {"gate proj", GEMM, set_of(4, &s->hnT, &w->wg, &s->gt, SC(w->sg))},
+      {"up proj", GEMM, set_of(4, &s->hnT, &w->wu, &s->up, SC(w->su))},
       {"swiglu", P_.swiglu, set_of(3, &s->gt, &s->mmT, &s->up)},
-      {"down proj (split-K 8)", P_.split, set_of(3, &s->mmT, &w->wd, &s->P)},
+      {"down proj (split-K 8)", SPLIT, set_of(4, &s->mmT, &w->wd, &s->P, SC(w->sd))},
       {"down reduce", P_.reduce, set_of(3, &dummy, &s->P, &s->dn)},
       {"residual", P_.add, set_of(3, &s->h, &s->dn, y)},
   };
@@ -262,14 +332,16 @@ static int run_model(Ctx *c, int chunks, int repeats) {
   Buf kc[LAYERS], vc[LAYERS];
   double t0 = now_ms();
   for (int l = 0; l < LAYERS; l++) {
-    w[l] = make_weights();
-    if (l == 0) fill_weights(&w[0], L);
-    else copy_weights(&w[l], &w[0]);
+    if (l == 0) {
+      w[0] = make_weights();
+      fill_weights(&w[0], L);
+      if (Q8) w[0] = to_q8(&w[0]);
+    } else w[l] = clone_weights(&w[0]);
     kc[l] = make_buf(sizeof(h16) * NKV * HD * TC);
     vc[l] = make_buf(sizeof(h16) * NKV * TC * HD);
   }
-  printf("weights for %d layers (%.2f GB) and KV caches loaded in %.1f s; MemAvailable %ld -> %ld MB\n", LAYERS,
-         LAYERS * (double)(w[0].wqkv.size + w[0].wo.size + w[0].wg.size + w[0].wu.size + w[0].wd.size) / 1e9,
+  printf("%s weights for %d layers (%.2f GB) and KV caches loaded in %.1f s; MemAvailable %ld -> %ld MB\n",
+         Q8 ? "8-bit" : "fp16", LAYERS, LAYERS * matrix_bytes(&w[0]) / 1e9,
          (now_ms() - t0) / 1e3, mem0, mem_available_mb());
   Scratch s = make_scratch(TC);
   Buf xa = make_buf(sizeof(h16) * M * D), xb = make_buf(sizeof(h16) * M * D);
@@ -371,50 +443,6 @@ static double check_gemv(const h16 *x, const h16 *y, int K, int N, WeightAt wat,
     if (e > worst) worst = e;
   }
   return worst;
-}
-
-// A projection's weights in the form a decode kernel reads.
-typedef struct { int K, N; Buf w, sc; } DW;  // sc only for q8 / q4
-typedef struct { const h16 *w; int N; } F16At;
-static double f16_at(const void *c, int k, int n) { const F16At *f = c; return (double)f->w[(size_t)k * f->N + n]; }
-typedef struct { const uint32_t *q; const h16 *sc; int N, bits; } QAt;
-static double q_at(const void *c, int k, int n) {
-  const QAt *f = c;
-  int per = 32 / f->bits;  // outputs per uint
-  uint32_t u = f->q[(size_t)k * (f->N / per) + n / per];
-  int sh = (n % per) * f->bits, v;
-  if (f->bits == 8) v = (int8_t)(u >> sh);
-  else v = (int)((u >> sh) & 15u) - 8;
-  return v * (double)f->sc[(size_t)(k / 32) * f->N + n];
-}
-// Quantise Wkn[K][N] fp16 to `bits` (8 or 4) per 32-input group, symmetric.
-static DW quantise(const h16 *w, int K, int N, int bits) {
-  DW d = {K, N, make_buf((size_t)K * N * bits / 8), make_buf(sizeof(h16) * (size_t)(K / 32) * N)};
-  const int per = 32 / bits, qmax = bits == 8 ? 127 : 7;
-  uint32_t *q = d.w.map;
-  h16 *sc = d.sc.map;
-  memset(q, 0, d.w.size);
-  for (int g = 0; g < K / 32; g++)
-    for (int n = 0; n < N; n++) {
-      float m = 0;
-      for (int k = g * 32; k < g * 32 + 32; k++) m = fmaxf(m, fabsf((float)w[(size_t)k * N + n]));
-      h16 s = (h16)(m / qmax);
-      sc[(size_t)g * N + n] = s;
-      float inv = (float)s ? 1.0f / (float)s : 0.0f;
-      for (int k = g * 32; k < g * 32 + 32; k++) {
-        int v = (int)lrintf((float)w[(size_t)k * N + n] * inv);
-        v = v > qmax ? qmax : v < -qmax ? -qmax : v;
-        uint32_t bitsv = bits == 8 ? (uint32_t)(v & 255) : (uint32_t)(v + 8);
-        q[(size_t)k * (N / per) + n / per] |= bitsv << ((n % per) * bits);
-      }
-    }
-  return d;
-}
-static DW dw_clone(const DW *s) {
-  DW d = {s->K, s->N, make_buf(s->w.size), s->sc.size ? make_buf(s->sc.size) : (Buf){0}};
-  memcpy(d.w.map, s->w.map, s->w.size);
-  if (s->sc.size) memcpy(d.sc.map, s->sc.map, s->sc.size);
-  return d;
 }
 
 static int run_decode(Ctx *c, int bits, int runs) {
@@ -533,7 +561,9 @@ int main(int argc, char **argv) {
                make_pipeline(playout, softmax_tp_spv, softmax_tp_spv_len),
                make_pipeline(playout, reduce_splitk_t_spv, reduce_splitk_t_spv_len),
                make_pipeline(playout, swiglu_t_spv, swiglu_t_spv_len),
-               make_pipeline(playout, add_spv, add_spv_len)};
+               make_pipeline(playout, add_spv, add_spv_len),
+               make_pipeline(playout, gemm_splitk_8x4_q8_spv, gemm_splitk_8x4_q8_spv_len),
+               make_pipeline(playout, gemm_reg_8x4_mf_q8_spv, gemm_reg_8x4_mf_q8_spv_len)};
 
   VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL,
                                  VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, qfam};
@@ -548,7 +578,8 @@ int main(int argc, char **argv) {
   CHECK(vkCreateFence(dev, &fci, NULL, &c.fence));
 
   if (argc > 1 && !strcmp(argv[1], "model")) {
-    if (argc < 4) { printf("usage: layer_vk model <chunks> <repeats>\n"); return 1; }
+    if (argc < 4) { printf("usage: layer_vk model <chunks> <repeats> [q8]\n"); return 1; }
+    Q8 = argc > 4 && !strcmp(argv[4], "q8");
     return run_model(&c, atoi(argv[2]), atoi(argv[3]));
   }
   if (argc > 2 && !strcmp(argv[1], "decode")) {
@@ -562,6 +593,7 @@ int main(int argc, char **argv) {
   int diag = 0, ncache = 0, caches[16];
   for (int i = 2; i < argc; i++) {
     if (!strcmp(argv[i], "softmax-diag")) diag = 1;
+    else if (!strcmp(argv[i], "q8")) Q8 = 1;
     else if (ncache < 16) caches[ncache++] = atoi(argv[i]);
   }
   if (!ncache) caches[ncache++] = 0;
@@ -570,6 +602,8 @@ int main(int argc, char **argv) {
   FP16W = 1;                // reference: exact float layer with these weights
   LayerW w = make_weights();
   fill_weights(&w, L);
+  if (Q8) w = to_q8(&w);
+  printf("projection weights: %s\n", Q8 ? "8-bit, one fp16 scale per 32 inputs and output" : "fp16");
   double tsp = c.props.limits.timestampPeriod;
 
   for (int ci = 0; ci < ncache; ci++) {

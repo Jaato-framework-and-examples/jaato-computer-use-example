@@ -26,11 +26,12 @@ void main() {
   vec4 acc[TM][TN / 4];
   [[unroll]] for (int i = 0; i < TM; i++) [[unroll]] for (int j = 0; j < TN / 4; j++) acc[i][j] = vec4(0.0);
   for (int kb = 0; kb < p.K; kb += BK) {
-    f16vec4 part[TM][TN / 4];
+    f16vec4 part[TM][TN / 4], sc[TN / 4];
+    WSCALES(sc, kb, n0 / 4);
     [[unroll]] for (int i = 0; i < TM; i++) [[unroll]] for (int j = 0; j < TN / 4; j++) part[i][j] = f16vec4(0.0hf);
     for (int k = kb; k < kb + BK; k++) {
       f16vec4 w[TN / 4];
-      [[unroll]] for (int j = 0; j < TN / 4; j++) w[j] = W[wb + k * LDW4 + n0 / 4 + j];
+      [[unroll]] for (int j = 0; j < TN / 4; j++) w[j] = WLOAD(wb + k * LDW4 + n0 / 4 + j, sc[j]);
       [[unroll]] for (int i4 = 0; i4 < TM / 4; i4++) {
         f16vec4 x = X[xb + k * M4 + m0 / 4 + i4];
         [[unroll]] for (int c = 0; c < 4; c++)

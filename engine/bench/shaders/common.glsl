@@ -2,7 +2,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 layout(std430, binding = 0) readonly buffer BX { f16vec4 X[]; };
-layout(std430, binding = 1) readonly buffer BW { f16vec4 W[]; };
+#include "wload.glsl"
 #ifdef OUT_F32
 layout(std430, binding = 2) writeonly buffer BY { float Y[]; };  // fp32 output (attention scores)
 #define YOUT(v) (v)
