@@ -14,12 +14,17 @@ Schemes (applied to every projection: q, k, v, o, gate, up, down and lm_head):
   S4  S2 + the same static int8 activations
   S5  4-bit weights in blocks of 32 + int8 activations per block of 32 (the CPU
       generation kernel)
+  S8  the GPU engine's 8-bit format: int8 weights, one fp16 scale per 32 inputs and
+      output, symmetric, converted to fp16 as loaded; fp16 activations, RMSNorm
+      sums in fp32 (layer_vk q8)
 Static activation ranges (S3, S4) are calibrated on separate text with the float model.
 
 Metrics vs S0, per evaluation text: mean KL divergence of the next-token
 distribution, top-1 agreement, and perplexity on the text itself.
 
 Usage: python -I q_eval.py WEIGHTS_DIR TOKENIZER_JSON CALIB_TXT EVAL_TXT [EVAL_TXT ...]
+With ENGINE_LOGITS=<eval file name>=<path>[,...], logits computed by the tablet
+engine (layer_vk real, fp16 [n][151936]) are compared with the float model too.
 """
 import json
 import os
@@ -34,7 +39,7 @@ EPS, THETA = 1e-6, 1e6
 SCHEMES = ["S0", "S1", "S2", "S3", "S4", "S5"]
 if os.environ.get("SCHEMES"):
     SCHEMES = os.environ["SCHEMES"].split(",")
-F16 = {"S6", "S7"}  # fp16 through the graph (S6 naive RMSNorm, S7 overflow-safe RMSNorm)
+F16 = {"S6", "S7", "S8"}  # fp16 through the graph (S6 naive RMSNorm, S7 overflow-safe RMSNorm, S8 GPU engine)
 RESID_MAX = {}  # scheme -> largest |residual| seen
 MAX_TOK = {"calib": 384, "eval": 512}
 CHUNK = 64  # tokens per logits chunk
@@ -99,6 +104,15 @@ def wq_q4(W):  # 4-bit, blocks of 32 along the input dimension, values in [-8, 7
     return Q.reshape(r, c)
 
 
+def wq_q8_32(W):  # the GPU engine's 8-bit format (layer_vk quantise()): symmetric, blocks of 32 inputs
+    r, c = W.shape
+    d = to16(np.abs(W.reshape(r, c // 32, 32)).max(axis=2, keepdims=True) / 127.0)  # fp16 scale
+    inv = np.where(d == 0, 0.0, 1.0 / np.where(d == 0, 1.0, d)).astype(np.float32)
+    Q = W.reshape(r, c // 32, 32) * inv
+    np.round(Q, out=Q); np.clip(Q, -127, 127, out=Q); Q *= d
+    return to16(Q.reshape(r, c))  # the kernel's fp16 product q * scale
+
+
 def aq_static(x, rng):  # asymmetric int8, one static scale for the tensor
     mn, mx = min(rng[0], 0.0), max(rng[1], 0.0)
     s = (mx - mn) / 255.0
@@ -118,7 +132,7 @@ def to16(a):  # round to fp16 and back (fp16 storage, values as the NPU sees the
     return a.astype(np.float16).astype(np.float32)
 
 
-WQ = {"S1": wq_tensor, "S2": wq_channel, "S3": wq_tensor, "S4": wq_channel, "S5": wq_q4, "S6": to16, "S7": to16}
+WQ = {"S1": wq_tensor, "S2": wq_channel, "S3": wq_tensor, "S4": wq_channel, "S5": wq_q4, "S6": to16, "S7": to16, "S8": wq_q8_32}
 
 
 def proj(x, Wq, b, scheme, key, calib):
@@ -291,6 +305,8 @@ def logits(W, h, scheme, calib, E_stats):
             blk = wq_channel(blk)
         elif scheme == "S5":
             blk = wq_q4(blk)
+        elif scheme == "S8":
+            blk = wq_q8_32(blk)
         elif scheme in F16:
             blk = to16(blk)
         out[:, a:a + blk.shape[0]] = x @ blk.T.astype(np.float32)
@@ -306,6 +322,8 @@ def log_softmax(z):
 
 def main():
     wdir, tok_path, calib_path, *eval_paths = sys.argv[1:]
+    # ENGINE_LOGITS=eval_name=path[,...]: also compare logits the tablet engine computed for that text
+    engine = dict(kv.split("=", 1) for kv in os.environ.get("ENGINE_LOGITS", "").split(",") if kv)
     t0 = time.time()
     W = Weights(wdir)
     tok = Tokenizer.from_file(tok_path)
@@ -357,17 +375,25 @@ def main():
         n = len(ids)
         normed = {sc: (to16(norm_for(sc, hs[sc][name], gn)) if sc in F16 else rmsnorm(hs[sc][name], gn))
                   for sc in SCHEMES}
-        kl_sum = {sc: 0.0 for sc in SCHEMES[1:]}
-        agree = {sc: 0 for sc in SCHEMES[1:]}
-        nll = {sc: 0.0 for sc in SCHEMES}
+        eng = engine.get(name)  # logits computed on the tablet (layer_vk real), fp16 [n][V]
+        if eng is not None:
+            eng = np.memmap(eng, dtype=np.float16, mode="r").reshape(-1, V)
+            assert eng.shape[0] == n, (eng.shape, n)
+        cmp = SCHEMES[1:] + (["ENGINE"] if eng is not None else [])
+        kl_sum = {sc: 0.0 for sc in cmp}
+        agree = {sc: 0 for sc in cmp}
+        nll = {sc: 0.0 for sc in SCHEMES + cmp}
         for a in range(0, n, CHUNK):  # token chunks keep the [rows, 151936] arrays small
             rows = np.arange(a, min(a + CHUNK, n))
             nxt = rows[rows < n - 1]  # positions that have a next token
             ref = log_softmax(logits(W, normed["S0"][rows], "S0", calib, E_stats))
             ref_p, ref_top = np.exp(ref), ref.argmax(axis=1)
             nll["S0"] -= float(ref[nxt - a, ids[nxt + 1]].sum())
-            for sc in SCHEMES[1:]:
-                lp = log_softmax(logits(W, normed[sc][rows], sc, calib, E_stats))
+            for sc in cmp:
+                if sc == "ENGINE":
+                    lp = log_softmax(np.asarray(eng[rows], dtype=np.float32))
+                else:
+                    lp = log_softmax(logits(W, normed[sc][rows], sc, calib, E_stats))
                 kl_sum[sc] += float(np.nan_to_num((ref_p * (ref - lp)).sum(), nan=np.inf))
                 agree[sc] += int((lp.argmax(axis=1) == ref_top).sum())
                 nll[sc] -= float(lp[nxt - a, ids[nxt + 1]].sum())
@@ -375,7 +401,7 @@ def main():
             del ref, ref_p
         print(f"{name}: {n} tokens, reference perplexity {np.exp(nll['S0'] / (n - 1)):.2f}")
         print(f"  {'scheme':<46} {'mean KL':>9} {'top-1 agree':>12} {'perplexity':>11}")
-        for sc in SCHEMES[1:]:
+        for sc in cmp:
             print(f"  {DESC[sc]:<46} {kl_sum[sc] / n:9.4f} {agree[sc] / n:12.1%} {np.exp(nll[sc] / (n - 1)):11.2f}")
         print()
     for sc, m in RESID_MAX.items():
@@ -391,6 +417,8 @@ DESC = {
     "S5": "S5 4-bit W/32 + int8 act/32 (CPU kernel)",
     "S6": "S6 fp16 everywhere, naive RMSNorm (x*x)",
     "S7": "S7 fp16 everywhere, RMSNorm on x/64",
+    "S8": "S8 GPU engine: int8 W/32 fp16 scale, fp16 act",
+    "ENGINE": "tablet GPU engine, real run (layer_vk real)",
 }
 
 if __name__ == "__main__":

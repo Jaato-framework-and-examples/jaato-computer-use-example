@@ -15,7 +15,9 @@ heads of 128, MLP 11008, vocabulary 151936).
 work around that. **The GPU can** (sections 8-11): it reads a 3200-token prompt
 through all 36 layers in about 20 s and generates 7.5-8 tokens/s from the same
 fp16 weights (projections only). One 8-bit copy of the weights (3.28 GB)
-serves both at the same prompt speed and 11.6 tokens/s (section 12).
+serves both at the same prompt speed and 11.6 tokens/s (section 12), and
+with the real weights it matches the float model: KL 0.0004, top-1 99.0%,
+perplexity unchanged (section 13).
 See [Where this leaves the design](#where-this-leaves-the-design).
 
 ## Contents
@@ -25,11 +27,12 @@ See [Where this leaves the design](#where-this-leaves-the-design).
 | `nnapi_probe.c` | Lists the NNAPI devices a native binary can use; times one FULLY_CONNECTED (2048 -> 11008) on each, int8 and fp16, checked against a CPU reference |
 | `layer_nnapi.c` | One whole Qwen2.5-3B layer as a single NNAPI graph, with modes for every experiment below (`ablation`, `interleave`, `overhead`, `fp16`, `fp16check`, `pipeline`, `swaptest`) |
 | `attn_nnapi.c` | Attention alone (128 queries over 3200 keys), in variants that isolate each step |
-| `layer_vk.c`, `shaders/` | Qwen2.5-3B on the GPU (Vulkan, fp16): one layer timed per pass and checked against the same reference as `layer_nnapi.c`; or all 36 layers over a whole prompt (`model` mode); or one generated token's weight reads in fp16, q8 or q4 (`decode` mode); `q8` makes the layer and model modes read 8-bit projection weights |
+| `layer_vk.c`, `shaders/` | Qwen2.5-3B on the GPU (Vulkan, fp16): one layer timed per pass and checked against the same reference as `layer_nnapi.c`; or all 36 layers over a whole prompt (`model` mode); or one generated token's weight reads in fp16, q8 or q4 (`decode` mode); `q8` makes the layer and model modes read 8-bit projection weights; `real` runs the real weights over a text and writes its logits |
 | `qwen_ref.h`, `vk_util.h` | Shared by the above: test weights and float reference layer; Vulkan setup |
 | `vk_probe.c`, `shaders/` | GPU (Mali-G720) through Vulkan compute: peak fp16 arithmetic, peak read bandwidth, and fp16 matrix-multiply kernels at the same shape as `nnapi_probe.c` |
 | `gemv_q4.c` | CPU generation kernel: 4-bit weights x int8 activations with ARM `sdot`, OpenMP; plus a memory-bandwidth test |
-| `q_eval.py` | Runs the **real** Qwen2.5-3B weights through a numpy model one layer at a time, simulating each quantization scheme where the engine would quantize, and compares predictions with the float model |
+| `q_eval.py` | Runs the **real** Qwen2.5-3B weights through a numpy model one layer at a time, simulating each quantization scheme where the engine would quantize, and compares predictions with the float model; also compares logits computed on the tablet (`ENGINE_LOGITS`) |
+| `export_q8.py` | Writes the real weights in the GPU engine's 8-bit format, plus one text's token embeddings, for `layer_vk real` |
 | `build.sh` | Cross-compiles the benchmarks and the shaders (`ANDROID_NDK=... ./build.sh`; needs `xxd`) |
 | `results/` | Raw output of every run quoted below |
 
@@ -417,6 +420,37 @@ per 32-input block). Attention's matrix passes still read the fp16 KV cache.
 tokens/s reading the prompt and 11.6 tokens/s generating (section 11, weight
 reads only), leaving about 2 GB more memory than fp16.
 
+### 13. The real model on the tablet matches the float model (`results/run_qeval_q8.txt`, `run_real_vk.txt`, `run_qeval_engine.txt`)
+
+`export_q8.py` writes the real Qwen2.5-3B weights in the engine's 8-bit format
+(3.28 GB, pushed over adb at 7.6 MB/s), plus the token embeddings of the agent
+step text's last 512 tokens (the text `q_eval.py` evaluates). `layer_vk real`
+reads them in 4 chunks of 128 through the 36 layers, then the final RMSNorm
+and the 8-bit lm_head for every token, and writes the logits; `q_eval.py`
+compares them with its float model on the PC.
+
+| Agent step, 512 tokens, against the float model | Mean KL | Top-1 agreement | Perplexity |
+|---|---|---|---|
+| float reference | | | 3.18 |
+| S8, the engine's format simulated in numpy | 0.0004 | 99.4% | 3.18 |
+| **the tablet's GPU engine, real run** | **0.0004** | **99.0%** | **3.18** |
+| (for comparison, section 6) fp16 on the NPU, RMSNorm on x/64 | 0.0010 | 99.0% | 3.19 |
+| (for comparison, section 6) CPU 4-bit/32 + int8 activations | 0.10 | 90.2% | 3.24 |
+
+On the README text, S8 measured KL 0.0006, 98.2%, perplexity 34.82 against
+34.88.
+
+- **The engine computes the real model correctly**: layout, biases, rotary,
+  the KV cache across chunks, the large activations (the residual reaches
+  3128) and the tied lm_head all hold. The engine's top-1 prediction equals
+  the text's next token at 76.5% of positions.
+- 512 tokens took 3.17 s of GPU time with the lm_head for every token
+  (36 layers 668-798 ms per chunk, lm_head 83-94 ms); the weights loaded in
+  1.5 s from the page cache (the files had just been pushed); MemAvailable
+  8396 -> 5834 MB.
+- No non-finite logit. Not tested: a tokenizer and embedding table on the
+  tablet (the embeddings came from the PC), and generation with real weights.
+
 ## Where this leaves the design
 
 | Part | Measured choice |
@@ -439,8 +473,8 @@ Open options for the layers that do not fit:
   layer) is the largest remaining cost. Generation (section 11): 7.5-8
   tokens/s on the same fp16 weights, at the memory limit; q8 weights would
   give 11.6 and leave 2 GB more memory; the prompt reads from them as fast
-  as from fp16 (section 12).
-  Not measured: real weights (timing does not depend on values).
+  as from fp16 (section 12). With the real weights the tablet's run matches
+  the float model (section 13).
 - **A smaller model entirely on the NPU**: Qwen2.5-1.5B needs about 2.6 GB
   fp16, over the limit; Qwen2.5-0.5B (about 1 GB) fits, but may be too weak to
   drive the agent (to be measured with `q_eval.py` plus agent tasks).

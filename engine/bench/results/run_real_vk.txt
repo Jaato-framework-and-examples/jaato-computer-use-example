@@ -1,0 +1,11 @@
+# export_q8.py qwen3b tokenizer.json eval_agent_step.txt 512 q8real (3.28 GB pushed, 7.6 MB/s over adb), then:
+# adb shell layer_vk real /data/local/tmp/q8real /data/local/tmp/logits_agent.bin
+GPU: Mali-G720-Immortalis MC12 | Qwen2.5-3B, 128 tokens per step, fp16
+real weights (8-bit) loaded in 1.5 s; MemAvailable 8396 -> 5834 MB; 512 tokens = 4 chunks
+  chunk 0 (cache    0, 128 tokens): 36 layers  797.5 ms, with lm_head  891.2 ms
+  chunk 1 (cache  128, 128 tokens): 36 layers  676.0 ms, with lm_head  758.4 ms
+  chunk 2 (cache  256, 128 tokens): 36 layers  667.3 ms, with lm_head  752.8 ms
+  chunk 3 (cache  384, 128 tokens): 36 layers  680.6 ms, with lm_head  763.1 ms
+512 tokens in 3.17 s GPU; logits written to /data/local/tmp/logits_agent.bin; 0 non-finite logits
+
+# host check: engine top-1 == the text's next token: 76.5% (511 positions)

@@ -1,0 +1,22 @@
+# SCHEMES=S0,S8 python -I q_eval.py qwen3b tokenizer.json calib_protocol.txt eval_agent_step.txt eval_readme.txt
+# S8 = the GPU engine's 8-bit format (export_q8.py / layer_vk quantise())
+calibration: 384 tokens; eval: eval_agent_step.txt 512 tokens, eval_readme.txt 512 tokens
+calibrated in 163 s
+widest projection inputs (max |value|): 2.down.in 5430.9, 30.down.in 1751.7, 35.down.in 1437.6, 1.up.in 460.1, 1.gate.in 460.1
+  layer 6/36 (266 s)
+  layer 12/36 (353 s)
+  layer 18/36 (418 s)
+  layer 24/36 (474 s)
+  layer 30/36 (536 s)
+  layer 36/36 (600 s)
+
+eval_agent_step.txt: 512 tokens, reference perplexity 3.18
+  scheme                                           mean KL  top-1 agree  perplexity
+  S8 GPU engine: int8 W/32 fp16 scale, fp16 act     0.0004        99.4%        3.18
+
+eval_readme.txt: 512 tokens, reference perplexity 34.88
+  scheme                                           mean KL  top-1 agree  perplexity
+  S8 GPU engine: int8 W/32 fp16 scale, fp16 act     0.0006        98.2%       34.82
+
+S8: largest |residual| entering a layer: 3128.0
+total 845 s

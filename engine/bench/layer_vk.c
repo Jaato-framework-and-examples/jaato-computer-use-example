@@ -27,6 +27,7 @@
 //
 // Run: adb shell /data/local/tmp/layer_vk [runs] [cache lengths ...] [softmax-diag] [q8]   (e.g. 10 0 3072)
 //      adb shell /data/local/tmp/layer_vk model <chunks> <repeats> [q8]                (e.g. model 25 3)
+//      adb shell /data/local/tmp/layer_vk real <dir> <logits out>   (real weights from export_q8.py)
 //      adb shell /data/local/tmp/layer_vk decode fp16|q8|q4 [runs]   (one token's weight reads, M = 1)
 // softmax-diag also times the softmax pass alone and diagnostic builds of it
 // (reads only; transposed output, and its writes alone) on each configuration's scores.
@@ -393,6 +394,108 @@ static int run_model(Ctx *c, int chunks, int repeats) {
   return 0;
 }
 
+// ---- real mode: the real Qwen2.5-3B weights (export_q8.py), 8-bit, over one text ----
+// Reads the text's token embeddings in 128-token chunks through the 36 layers,
+// then the final RMSNorm and the lm_head (8-bit, tied embedding) for every
+// token, and writes the logits (fp16 [n][VOCAB]) for q_eval.py to compare with
+// the float model. A last partial chunk is padded with zero rows after the text,
+// which causal attention keeps out of the text's own positions.
+static void read_into(FILE *f, Buf *b, size_t size, const char *what) {
+  *b = make_buf(size);
+  if (fread(b->map, 1, size, f) != size) { printf("short read: %s\n", what); exit(1); }
+}
+static int run_real(Ctx *c, const char *dir, const char *out_path) {
+  const int M = MT;
+  Q8 = 1;
+  char path[512];
+  snprintf(path, sizeof path, "%s/emb.bin", dir);
+  FILE *f = fopen(path, "rb");
+  if (!f) { printf("cannot open %s\n", path); return 1; }
+  int32_t n;
+  if (fread(&n, 4, 1, f) != 1) { printf("short read: token count\n"); return 1; }
+  h16 *emb = malloc(sizeof(h16) * (size_t)n * D);
+  if (fread(emb, sizeof(h16) * D, n, f) != (size_t)n) { printf("short read: embeddings\n"); return 1; }
+  fclose(f);
+  const int chunks = (n + M - 1) / M, TC = chunks * M;
+  long mem0 = mem_available_mb();
+  double t0 = now_ms();
+  LayerW w[LAYERS];
+  Buf kc[LAYERS], vc[LAYERS];
+  for (int l = 0; l < LAYERS; l++) {
+    snprintf(path, sizeof path, "%s/L%d.bin", dir, l);
+    if (!(f = fopen(path, "rb"))) { printf("cannot open %s\n", path); return 1; }
+    LayerW *x = &w[l];
+    memset(x, 0, sizeof *x);
+    read_into(f, &x->wqkv, (size_t)D * NQKV, "qkv");
+    read_into(f, &x->sqkv, sizeof(h16) * (D / 32) * NQKV, "qkv scales");
+    read_into(f, &x->bqkv, sizeof(h16) * NQKV, "qkv bias");
+    read_into(f, &x->wo, (size_t)D * D, "o");
+    read_into(f, &x->so, sizeof(h16) * (D / 32) * D, "o scales");
+    read_into(f, &x->wg, (size_t)D * FF, "gate");
+    read_into(f, &x->sg, sizeof(h16) * (D / 32) * FF, "gate scales");
+    read_into(f, &x->wu, (size_t)D * FF, "up");
+    read_into(f, &x->su, sizeof(h16) * (D / 32) * FF, "up scales");
+    read_into(f, &x->wd, (size_t)FF * D, "down");
+    read_into(f, &x->sd, sizeof(h16) * (FF / 32) * D, "down scales");
+    read_into(f, &x->g1, sizeof(h16) * D, "input norm");
+    read_into(f, &x->g2, sizeof(h16) * D, "post-attention norm");
+    fclose(f);
+    kc[l] = make_buf(sizeof(h16) * NKV * HD * TC);
+    vc[l] = make_buf(sizeof(h16) * NKV * TC * HD);
+  }
+  Buf gn, lmq, lms;
+  snprintf(path, sizeof path, "%s/head.bin", dir);
+  if (!(f = fopen(path, "rb"))) { printf("cannot open %s\n", path); return 1; }
+  read_into(f, &gn, sizeof(h16) * D, "final norm");
+  read_into(f, &lmq, (size_t)D * VOCAB, "lm_head");
+  read_into(f, &lms, sizeof(h16) * (D / 32) * VOCAB, "lm_head scales");
+  fclose(f);
+  printf("real weights (8-bit) loaded in %.1f s; MemAvailable %ld -> %ld MB; %d tokens = %d chunks\n",
+         (now_ms() - t0) / 1e3, mem0, mem_available_mb(), n, chunks);
+
+  Scratch s = make_scratch(TC);
+  Buf xa = make_buf(sizeof(h16) * M * D), xb = make_buf(sizeof(h16) * M * D), lg = make_buf(sizeof(h16) * M * VOCAB);
+  const int NPT = NPASS * LAYERS + 2;
+  Pass *pass = malloc(sizeof(Pass) * NPT);
+  for (int l = 0; l < LAYERS; l++)
+    layer_passes(pass + l * NPASS, &w[l], &s, l % 2 ? &xb : &xa, l % 2 ? &xa : &xb, &kc[l], &vc[l]);
+  // 36 layers end in xa: final norm, then the lm_head for all 128 rows
+  pass[NPT - 2] = (Pass){"final rmsnorm", P_.rms, set_of(3, &xa, &gn, &s.xnT), M, 1, 1, {M}};
+  pass[NPT - 1] = (Pass){"lm_head", P_.gemm_q8, set_of(4, &s.xnT, &lmq, &lg, &lms), G((M / 8) * (VOCAB / 4)), 1, 1,
+                         {M, VOCAB, D, 1, VOCAB, D * VOCAB}};
+  FILE *out = fopen(out_path, "wb");
+  if (!out) { printf("cannot write %s\n", out_path); return 1; }
+  double tsp = c->props.limits.timestampPeriod, total = 0;
+  int bad = 0;
+  for (int ch = 0; ch < chunks; ch++) {
+    int C = ch * M, rows = n - C < M ? n - C : M;
+    for (int l = 0; l < LAYERS; l++) pass_sizes(pass + l * NPASS, C, TC);
+    rotary(&s, C);
+    memset(xa.map, 0, xa.size);
+    memcpy(xa.map, emb + (size_t)C * D, sizeof(h16) * rows * D);
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL};
+    CHECK(vkBeginCommandBuffer(c->cb, &bi));
+    vkCmdResetQueryPool(c->cb, c->qp, 0, 3);
+    vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c->qp, 0);
+    record(c->cb, pass, NPT - 2, c->qp, NPT - 2);          // timestamp 1: after the 36 layers
+    record(c->cb, pass + NPT - 2, 2, c->qp, 3);            // no timestamps of their own
+    vkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, c->qp, 2);
+    CHECK(vkEndCommandBuffer(c->cb));
+    submit_wait(c);
+    uint64_t ts[3];
+    CHECK(vkGetQueryPoolResults(dev, c->qp, 0, 3, sizeof ts, ts, sizeof(uint64_t),
+                                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+    double tl = (ts[1] - ts[0]) * tsp / 1e6, tt = (ts[2] - ts[0]) * tsp / 1e6;
+    total += tt;
+    for (size_t i = 0; i < (size_t)rows * VOCAB; i++) bad += !isfinite((float)((h16 *)lg.map)[i]);
+    fwrite(lg.map, sizeof(h16) * VOCAB, rows, out);
+    printf("  chunk %d (cache %4d, %3d tokens): 36 layers %6.1f ms, with lm_head %6.1f ms\n", ch, C, rows, tl, tt);
+  }
+  fclose(out);
+  printf("%d tokens in %.2f s GPU; logits written to %s; %d non-finite logits\n", n, total / 1e3, out_path, bad);
+  return 0;
+}
+
 // ---- decode mode: one token's weight reads (M = 1) ----
 // Times the matrix-vector kernel variants on each projection shape (checked
 // against a CPU dot product), then one token's projections through all 36 layers
@@ -581,6 +684,10 @@ int main(int argc, char **argv) {
     if (argc < 4) { printf("usage: layer_vk model <chunks> <repeats> [q8]\n"); return 1; }
     Q8 = argc > 4 && !strcmp(argv[4], "q8");
     return run_model(&c, atoi(argv[2]), atoi(argv[3]));
+  }
+  if (argc > 1 && !strcmp(argv[1], "real")) {
+    if (argc < 4) { printf("usage: layer_vk real <weights dir> <logits out>\n"); return 1; }
+    return run_real(&c, argv[2], argv[3]);
   }
   if (argc > 2 && !strcmp(argv[1], "decode")) {
     int bits = !strcmp(argv[2], "fp16") ? 16 : !strcmp(argv[2], "q8") ? 8 : !strcmp(argv[2], "q4") ? 4 : 0;

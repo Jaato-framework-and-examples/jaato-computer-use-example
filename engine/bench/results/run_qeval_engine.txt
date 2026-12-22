@@ -1,0 +1,19 @@
+# SCHEMES=S0,S8 ENGINE_LOGITS=eval_agent_step.txt=logits_agent.bin python -I q_eval.py qwen3b tokenizer.json calib_protocol.txt eval_agent_step.txt
+# logits_agent.bin = layer_vk real output pulled from the tablet (results/run_real_vk.txt)
+calibration: 384 tokens; eval: eval_agent_step.txt 512 tokens
+calibrated in 115 s
+widest projection inputs (max |value|): 2.down.in 5430.9, 30.down.in 1751.7, 35.down.in 1437.6, 1.up.in 460.1, 1.gate.in 460.1
+  layer 6/36 (158 s)
+  layer 12/36 (197 s)
+  layer 18/36 (237 s)
+  layer 24/36 (276 s)
+  layer 30/36 (316 s)
+  layer 36/36 (355 s)
+
+eval_agent_step.txt: 512 tokens, reference perplexity 3.18
+  scheme                                           mean KL  top-1 agree  perplexity
+  S8 GPU engine: int8 W/32 fp16 scale, fp16 act     0.0004        99.4%        3.18
+  tablet GPU engine, real run (layer_vk real)       0.0004        99.0%        3.18
+
+S8: largest |residual| entering a layer: 3128.0
+total 495 s
