@@ -9,5 +9,14 @@ Back closed the app's own page (the agent's host): the page detached from the br
 ('not connected'), and the task ended in a context overflow.
 
 ## The same task with the Back guard (fresh engine after the reinstall):
+you> Go to the Home screen.
+[+ 18.74s] [model 1] 16.11s: prompt 2080 (0 reused) read 13.43s, 24 new in 2.66s: '<tool_call>\n{"name": "t_58c23298", "arguments": {}}\n</tool_call><|im_end|>'
+[+ 18.87s] [tool] screen_observe  0.10s
+[+ 23.19s] [model 2]  4.30s: prompt 2292 (2048 reused) read 1.75s, 23 new in 2.53s: '<tool_call>\n{"name": "t_54e3ef69", "arguments": {}}\n</tool_call><|im_end|>'
+[+ 23.24s]   [device] act  0.04s
+[+ 23.32s] [tool] screen_back  0.12s
+[+ 29.02s] [model 3]  5.69s: prompt 2537 (2304 reused) read 1.79s, 34 new in 3.87s: 'The Mali engine app is currently active. Please go to the Home screen first if t'
+agent> The Mali engine app is currently active. Please go to the Home screen first if the task requires the tablet, or we will need to find another way to proceed.
+[task] 29.0 s
 (screen_back refused in 0.12 s: 'Back refused: it would close the Mali engine app, which runs you; go to the Home screen instead';
  the model then replied instead of going Home)
