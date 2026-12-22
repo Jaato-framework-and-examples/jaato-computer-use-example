@@ -135,4 +135,11 @@ adb logcat -s MaliEngine                              # page console lines
   settle detector's full 5 s hard timeout (it measures quiet from the first in-scope event, and
   with the app itself in front none arrives); every other device request 10-60 ms; jaato under
   1 s in all. The bridge and jaato cost next to nothing: the time is the model's and its choices.
+- **The hidden-screen note and a Back guard** (`results/run_hidden_screen.txt`). Told plainly that
+  its screen is hidden while the app itself is in front and that waiting will not change it, the
+  model answered the greeting in 12.1 s instead of 31.9 s (no waits). Asked to go Home, it
+  pressed Back instead, which closed the app's own page, the agent's host; the copied router now
+  refuses Back while the app is in front ("go to the Home screen instead"), as it refuses
+  gestures. The model then replied instead of going Home: choosing between similar tools is
+  this 3B model's weak point.
 

@@ -265,7 +265,13 @@ class CommandRouter(
         }
         if (args.action == "GESTURE" && windowLister.foregroundAppPkg() == OWN_PACKAGE) {
             throw DeviceError(ErrorCode.NOT_ACTIONABLE,
-                "gesture refused: the Mali engine app itself is in front; leave it first (screen_home)")
+                "gesture refused: the Mali engine app itself is in front; go to the Home screen first")
+        }
+        // Back in this app closes its own page, which hosts the controller and the model (Home and
+        // Recents only send it to the background, where its foreground service keeps it running).
+        if (args.action == "GLOBAL" && args.global == "BACK" && windowLister.foregroundAppPkg() == OWN_PACKAGE) {
+            throw DeviceError(ErrorCode.NOT_ACTIONABLE,
+                "Back refused: it would close the Mali engine app, which runs you; go to the Home screen instead")
         }
         val pkgScope = session.get().packageScope
         val needsNode = args.action != "GESTURE" && args.action != "GLOBAL"

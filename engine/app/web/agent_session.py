@@ -96,8 +96,8 @@ async def main() -> None:
                 if front == OWN_PACKAGE:
                     # The operator typed the task in this app, which is never in the model's scope.
                     screen = (f"pkg={OWN_PACKAGE}: the Mali engine app, where the operator typed this, is in "
-                              "front; its screen is not shown to you. If the task needs the tablet, go to the Home "
-                              "screen first.")
+                              "front. Its screen is hidden from you; looking again or waiting will not change that. "
+                              "If the task needs the tablet, go to the Home screen first; otherwise just reply.")
                 else:
                     await controller.first_observation()
                     screen = annotate.tree_text(controller.pending_observation, labels)

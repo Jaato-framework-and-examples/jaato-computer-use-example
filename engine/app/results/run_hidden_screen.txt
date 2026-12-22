@@ -1,0 +1,13 @@
+# The hidden-screen note (web/agent_session.py) and the Back guard (CommandRouter), measured with the timing trace.
+
+## Greeting, new note: 12.1 s (31.9 s before: two 5 s waits gone)
+[model 1] prompt 2081 (1920 reused) -> screen_observe; [model 2] prompt 2297 -> reply
+agent> Nothing to do here. The Mali engine app is already active. If you need to interact with the tablet, please go to the Home screen first. ...
+
+## 'Go to the Home screen.' before the Back guard: the model chose screen_back (t_54e3ef69); with the app itself in front
+Back closed the app's own page (the agent's host): the page detached from the bridge, the next device request failed
+('not connected'), and the task ended in a context overflow.
+
+## The same task with the Back guard (fresh engine after the reinstall):
+(screen_back refused in 0.12 s: 'Back refused: it would close the Mali engine app, which runs you; go to the Home screen instead';
+ the model then replied instead of going Home)
