@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mali engine</string>
+    <string name="console_name">Mali engine: device control</string>
+    <string name="service_label">Mali engine device control</string>
+    <string name="service_description">Lets the language model running inside the Mali engine app read the screen and act on it (tap, type, scroll). Grants that on-device model full device control while enabled; nothing leaves the device.</string>
+</resources>

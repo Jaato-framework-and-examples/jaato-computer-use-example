@@ -17,6 +17,10 @@ import android.webkit.WebViewClient;
 import android.graphics.Insets;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
+import android.util.Base64;
+import android.graphics.Bitmap;
+import com.jaato.a11ybridge.transport.LocalChannel;
+import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -27,11 +31,15 @@ import java.util.concurrent.Executors;
 
 /**
  * A WebView whose page is served from this app's files directory (files/web, pushed with adb) at
- * https://appassets.androidplatform.net/, cross-origin isolated (COOP + COEP) so the page can use
- * SharedArrayBuffer. The page reaches the GPU engine through the MaliEngine JavaScript interface:
- * open() loads the weights (files/q8real), generate() runs on one background thread and calls back
+ * https://appassets.androidplatform.net/; it can load nothing else (no other origin, no network).
+ * The page reaches the GPU engine through the MaliEngine JavaScript interface: open() loads the
+ * weights (files/q8real), generate() runs on one background thread and calls back
  * engineToken(req, token) for every token and engineDone(req, stats) at the end, on the page's main
- * thread; the page passes them on to its worker through a SharedArrayBuffer.
+ * thread. Through the MaliBridge interface the page is also the controller of the accessibility
+ * service copied from android-bridge (com.jaato.a11ybridge): connect() attaches it to the
+ * service's in-app LocalChannel, send(frame) passes a protocol frame to the service, and the
+ * service's frames arrive as bridgeFrame(text) / bridgeBinary(base64) calls. The page passes both
+ * on to its worker (engine_bridge.js).
  */
 public class MainActivity extends Activity {
   static final String TAG = "MaliEngine";
@@ -42,6 +50,7 @@ public class MainActivity extends Activity {
   private File files;
   private final ExecutorService engineThread = Executors.newSingleThreadExecutor();
   private final Handler main = new Handler(Looper.getMainLooper());
+  private final PageLink pageLink = new PageLink();
 
   @Override
   protected void onCreate(Bundle state) {
@@ -67,10 +76,24 @@ public class MainActivity extends Activity {
       }
     });
     web.setWebViewClient(new WebViewClient() {
+      // The page can control the device (MaliBridge): it must never be anything but this app's own.
+      @Override
+      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+        return !req.getUrl().toString().startsWith(ORIGIN);
+      }
+
+      @Override
+      public void onPageStarted(WebView v, String url, Bitmap favicon) {
+        LocalChannel.detachPage(pageLink, "page_reloaded");  // a new page must connect afresh
+      }
+
       @Override
       public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
         String url = req.getUrl().toString();
-        if (!url.startsWith(ORIGIN)) return null;
+        if (!url.startsWith(ORIGIN)) {
+          Log.w(TAG, "refused: " + url);
+          return new WebResourceResponse("text/plain", null, 403, "Forbidden", new HashMap<>(), null);
+        }
         String path = req.getUrl().getPath();
         File f = new File(new File(files, "web"), path.substring(1));
         Map<String, String> h = new HashMap<>();
@@ -86,6 +109,7 @@ public class MainActivity extends Activity {
       }
     });
     web.addJavascriptInterface(new Bridge(), "MaliEngine");
+    web.addJavascriptInterface(new DeviceBridge(), "MaliBridge");
     // targetSdk 35 draws edge to edge, and a WebView ignores its own padding: pad a container
     // by the system bars instead, so the page starts below the status bar
     FrameLayout root = new FrameLayout(this);
@@ -98,6 +122,12 @@ public class MainActivity extends Activity {
     setContentView(root);
     String page = getIntent().getStringExtra("page");
     web.loadUrl(ORIGIN + (page != null ? page : "index.html"));
+  }
+
+  @Override
+  protected void onDestroy() {
+    LocalChannel.detachPage(pageLink, "page_closed");
+    super.onDestroy();
   }
 
   static String mime(String path) {
@@ -143,6 +173,38 @@ public class MainActivity extends Activity {
         Log.i(TAG, "generate " + req + ": done, " + (int) st[0] + " tokens, " + Math.round(st[2]) + " ms of steps");
         js("engineDone(" + req + ",[" + st[0] + "," + st[1] + "," + st[2] + "," + st[3] + "])");
       });
+    }
+  }
+
+  /** The page's end of the accessibility service's LocalChannel: frames to the page. */
+  final class PageLink implements LocalChannel.Page {
+    @Override
+    public void deliverText(String frame) {
+      js("bridgeFrame(" + JSONObject.quote(frame) + ")");
+    }
+
+    @Override
+    public void deliverBinary(byte[] bytes) {
+      js("bridgeBinary('" + Base64.encodeToString(bytes, Base64.NO_WRAP) + "')");
+    }
+  }
+
+  /** MaliBridge: the page as the controller of the accessibility service (android-bridge's protocol). */
+  final class DeviceBridge {
+    @JavascriptInterface
+    public void connect() {
+      LocalChannel.attachPage(pageLink);
+    }
+
+    /** One protocol text frame from the page; false if the service is not running or not connected. */
+    @JavascriptInterface
+    public boolean send(String frame) {
+      return LocalChannel.fromPage(pageLink, frame);
+    }
+
+    @JavascriptInterface
+    public void disconnect() {
+      LocalChannel.detachPage(pageLink, "page_disconnect");
     }
   }
 

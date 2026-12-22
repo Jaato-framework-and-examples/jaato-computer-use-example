@@ -23,6 +23,8 @@ provider's `complete()` must. Next step: the jaato provider plugin on top of
 | `web/jaato.html`, `jaato_worker.js`, `jaato_session.py` | a real jaato session in the worker (the WASM spike's bundle), its model the engine through `../jaato-provider-mali-g720` |
 | `web/bg.html`, `bg_worker.js` | background probe: worker ticks and back-to-back engine generations while another app is in front |
 | `app/src/main/java/.../EngineForegroundService.java` | keeps the process from being frozen while another app is in front |
+| `app/src/main/java/com/jaato/a11ybridge/`, `app/src/test/...`, `app/src/main/res/` | **android-bridge's code, copied in** (from commit 193a6f8; android-bridge itself is untouched): the accessibility service, command router, observe / act / settle / screenshot, consent gate, its console (`BridgeConsoleActivity`, its `MainActivity` without the daemon URL and token) and its 26 unit tests. The WebSocket (`WsClient`) is replaced by `transport/LocalChannel.kt`, an in-app channel to this app's page; `BridgeForegroundService` is not copied (`EngineForegroundService` holds the process). `tools/bridge_diff.sh` shows every difference (four files changed, 144 lines). |
+| `web/device_client.js`, `device.html`, `device_worker.js` | the worker's side of the device channel (android-bridge's protocol as promises), and a probe: hello, ping, windows, an observe with an empty scope |
 | `build.sh`, `build.gradle.kts`, `app/build.gradle.kts` | the engine library with the NDK into `app/src/main/jniLibs`, then the APK with Gradle (android-bridge's build: AGP 8.7.3, Kotlin 2.0.21; debug key) |
 | `deploy.sh` | installs the APK, fills `files/web` (plus Pyodide 0.28.3) and `files/q8real` (weights from `export_q8.py`) |
 
@@ -81,4 +83,11 @@ adb logcat -s MaliEngine                              # page console lines
   ~5.3 s, 90 worker ticks in ~90 s), and the freezer gave up ("skipping
   freeze"). Being merely hidden stopped nothing: the page was `hidden` from the
   start of run 1, and five generations ran at full speed before the freeze.
+- **The device half runs inside the app.** android-bridge's accessibility service talks to
+  this app's page through `LocalChannel` and the `MaliBridge` JavaScript interface instead of a
+  WebSocket, so nothing outside the process can reach it (no socket, and the app has no
+  `INTERNET` permission). The WebView refuses any origin but the app's own, since its page can
+  control the device. The service must be enabled by the user under Accessibility ("Mali
+  engine device control"); the protocol's fail-closed scope and the consent gate (every app
+  must be approved on the device) are unchanged.
 

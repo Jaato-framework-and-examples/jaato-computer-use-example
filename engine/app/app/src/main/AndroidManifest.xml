@@ -4,7 +4,10 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-  <application android:label="Mali engine">
+  <!-- android-bridge's center-screen consent modal over the foreground app (device design §13). -->
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+  <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher"
+      android:allowBackup="false">
     <activity android:name=".MainActivity" android:exported="true"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
         android:configChanges="orientation|screenSize|keyboardHidden">
@@ -17,6 +20,26 @@
         android:foregroundServiceType="specialUse">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
           android:value="Keeps the on-device language model and its agent running while the apps it operates are in front." />
+    </service>
+
+    <!-- android-bridge's code, copied in (package com.jaato.a11ybridge): its operator console, the
+         consent notification receiver, and the accessibility service, whose transport is the
+         in-app LocalChannel to MainActivity's page. -->
+    <activity android:name="com.jaato.a11ybridge.BridgeConsoleActivity" android:exported="true"
+        android:label="@string/console_name" android:theme="@android:style/Theme.Material.Light">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+    <receiver android:name="com.jaato.a11ybridge.ConsentReceiver" android:exported="false" />
+    <service android:name="com.jaato.a11ybridge.BridgeAccessibilityService" android:exported="false"
+        android:label="@string/service_label"
+        android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter>
+        <action android:name="android.accessibilityservice.AccessibilityService" />
+      </intent-filter>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/a11y_config" />
     </service>
   </application>
 </manifest>

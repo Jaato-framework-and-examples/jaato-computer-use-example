@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Device channel probe</title>
+<pre id="log" style="white-space: pre-wrap; word-break: break-word">starting
+</pre>
+<script src="engine_bridge.js"></script>
+<script>
+// Probe of the in-app channel to the accessibility service (android-bridge's code): hello,
+// ping, windows (which apps are on screen: metadata only), and an observe with an empty scope
+// (fail-closed: no app's content). It does not ask for any app's content.
+const out = document.getElementById('log');
+function log(s) { out.textContent += s + '\n'; console.log(s); }
+const w = new Worker('device_worker.js');
+w.addEventListener('message', (e) => { if (e.data.log) log(e.data.log); });
+attachDevice(w);
+</script>

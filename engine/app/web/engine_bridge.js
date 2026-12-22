@@ -21,3 +21,21 @@ function attachEngine(worker) {
 function engineOpened(r, ms, ctx) { engineWorker.postMessage({engine: 'opened', ok: r === 0, ms, ctx}); }
 function engineToken(req, token) { engineWorker.postMessage({engine: 'token', req, token}); }
 function engineDone(req, st) { engineWorker.postMessage({engine: 'done', req, st}); }
+
+// The device half: the accessibility service copied from android-bridge, reached through the
+// app's MaliBridge interface (its in-app LocalChannel). The worker sends {bridge: 'connect'},
+// {bridge: 'send', frame} and {bridge: 'disconnect'}; the service's frames come back here as
+// bridgeFrame(text) / bridgeBinary(base64) and go on to the worker as {bridge: 'frame', text}
+// and {bridge: 'binary', b64}. device_client.js is the worker's side.
+function attachDevice(worker) {
+  worker.addEventListener('message', (e) => {
+    const m = e.data;
+    if (m.bridge === 'connect') MaliBridge.connect();
+    else if (m.bridge === 'send') {
+      if (!MaliBridge.send(m.frame)) worker.postMessage({bridge: 'unsent', frame: m.frame});
+    } else if (m.bridge === 'disconnect') MaliBridge.disconnect();
+  });
+  self.bridgeFrame = (text) => worker.postMessage({bridge: 'frame', text});
+  self.bridgeBinary = (b64) => worker.postMessage({bridge: 'binary', b64});
+}
+
