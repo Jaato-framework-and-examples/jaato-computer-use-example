@@ -489,15 +489,21 @@ prompt + generated tokens and compares each generated token with its top-1.
 - Tokenization runs on the PC (ids in, ids out); a tokenizer on the tablet is
   not done.
 
-### 15. The 8-bit generation kernel, unrolled (`results/run_decode_q8_unroll.txt`)
+### 15. The 8-bit generation kernel: unrolled, and a wide build for the lm_head (`results/run_decode_q8_unroll.txt`, `run_decode_lmhead.txt`)
 
 The 8-bit matrix-vector kernel (`gemv_q.comp`) looped over each 32-input group one input at a
 time. Unrolling that loop (`UNROLL` 4 or 32) lets the loads overlap: one token's 36 layers took
 63.0-65.9 ms instead of 75.5 ms (weights read at 42 GB/s instead of 39), every shape matching a
 CPU dot product. The engine now generates with the 64x4, unroll-32 build: 84.8-85.7 ms of GPU
 per token instead of 88-92 (10.6-10.9 tokens/s), with identical tokens; the step's other
-passes (attention, norms) take the rest. The lm_head (2048 -> 151936) still reads at only about
-20 GB/s (15-18 ms of the token, 10% of its bytes); why is not established.
+passes (attention, norms) take the rest.
+
+The lm_head (2048 -> 151936) read at only 22 GB/s with that build (`results/run_decode_lmhead.txt`).
+By workgroup shape: 64x4 22.8 GB/s, 64x16 26.5, 128x2 40.4, 256x1 47.4 (the memory limit). Its
+rows are 148 KB wide, and a 256-wide workgroup reads 1 KB of a row per step where a 64-wide one
+reads 256 bytes; the layers' narrow rows (2-11 KB) are best on 64x4 (on 256x1 they take 111 ms).
+With the lm_head on 256x1, one token's weights take 70.2 ms instead of 80.1 (46.7 GB/s), and
+generation runs at 75.4-77.6 ms of GPU per token, 11.7-12.6 tokens/s, identical tokens.
 
 ## Where this leaves the design
 

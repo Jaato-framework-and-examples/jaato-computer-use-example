@@ -1,0 +1,30 @@
+# lm_head (2048 -> 151936, 8-bit) by workgroup shape, then whole tokens with lm_head on 256x1 (layer_vk decode q8 10).
+# The widest workgroup reads 1 KB of each 148 KB weight row per step, the 64x4 one 256 bytes; layers (rows 2-11 KB) are
+# best on 64x4. A test with a blocked weight layout was dropped: its 64-column blocks did not divide the 37984 columns.
+
+lm_head 2048 -> 151936 (330.6 MB), median of 10 runs, warm (each run 8 times back to back):
+  64x4u32           14.529 ms |  22.8 GB/s | error 0.001 (OK)
+  64x8u32           14.420 ms |  22.9 GB/s | error 0.001 (OK)
+  64x16u32          12.463 ms |  26.5 GB/s | error 0.001 (OK)
+  128x2u32           8.174 ms |  40.4 GB/s | error 0.001 (OK)
+  256x1u32           6.969 ms |  47.4 GB/s | error 0.001 (OK)
+one token, 32x8  : 36 layers   67.0 ms; with lm_head   84.1 ms GPU (83.0-85.6), wall   84.9 ms | 3.28 GB at 39.0 GB/s -> 11.9 tokens/s (attention not included)
+one token, 64x4  : 36 layers   90.8 ms; with lm_head  104.0 ms GPU (101.5-106.4), wall  105.0 ms | 3.28 GB at 31.5 GB/s -> 9.6 tokens/s (attention not included)
+one token, 32x8u4: 36 layers   66.2 ms; with lm_head   80.4 ms GPU (79.3-82.8), wall   81.1 ms | 3.28 GB at 40.8 GB/s -> 12.4 tokens/s (attention not included)
+one token, 32x8u32: 36 layers   66.8 ms; with lm_head   80.9 ms GPU (79.3-83.9), wall   81.8 ms | 3.28 GB at 40.5 GB/s -> 12.4 tokens/s (attention not included)
+one token, 64x4u4: 36 layers   64.7 ms; with lm_head   78.2 ms GPU (77.8-79.5), wall   79.2 ms | 3.28 GB at 41.9 GB/s -> 12.8 tokens/s (attention not included)
+one token, 64x4u32: 36 layers   66.0 ms; with lm_head   80.1 ms GPU (78.4-81.4), wall   81.0 ms | 3.28 GB at 40.9 GB/s -> 12.5 tokens/s (attention not included)
+one token, 128x2u32: 36 layers   80.1 ms; with lm_head   88.0 ms GPU (87.1-89.6), wall   88.7 ms | 3.28 GB at 37.3 GB/s -> 11.4 tokens/s (attention not included)
+one token, 256x1u32: 36 layers  111.3 ms; with lm_head  117.7 ms GPU (116.3-120.5), wall  118.4 ms | 3.28 GB at 27.8 GB/s -> 8.5 tokens/s (attention not included)
+(lm_head on 256x1u32) one token, 32x8  : 36 layers   68.2 ms; with lm_head   75.5 ms GPU (74.5-77.5), wall   76.3 ms | 3.28 GB at 43.4 GB/s -> 13.3 tokens/s (attention not included)
+(lm_head on 256x1u32) one token, 64x4  : 36 layers   89.6 ms; with lm_head   96.9 ms GPU (96.2-97.9), wall   97.8 ms | 3.28 GB at 33.8 GB/s -> 10.3 tokens/s (attention not included)
+(lm_head on 256x1u32) one token, 32x8u4: 36 layers   64.0 ms; with lm_head   71.0 ms GPU (70.7-75.3), wall   72.5 ms | 3.28 GB at 46.2 GB/s -> 14.1 tokens/s (attention not included)
+(lm_head on 256x1u32) one token, 32x8u32: 36 layers   63.9 ms; with lm_head   71.3 ms GPU (70.9-73.7), wall   72.0 ms | 3.28 GB at 46.0 GB/s -> 14.0 tokens/s (attention not included)
+(lm_head on 256x1u32) one token, 64x4u4: 36 layers   64.9 ms; with lm_head   72.4 ms GPU (71.6-72.9), wall   73.1 ms | 3.28 GB at 45.3 GB/s -> 13.8 tokens/s (attention not included)
+(lm_head on 256x1u32) one token, 64x4u32: 36 layers   62.4 ms; with lm_head   70.2 ms GPU (68.5-72.6), wall   70.9 ms | 3.28 GB at 46.7 GB/s -> 14.2 tokens/s (attention not included)
+(lm_head on 256x1u32) one token, 128x2u32: 36 layers   79.8 ms; with lm_head   87.0 ms GPU (86.6-88.5), wall   88.0 ms | 3.28 GB at 37.7 GB/s -> 11.5 tokens/s (attention not included)
+(lm_head on 256x1u32) one token, 256x1u32: 36 layers  112.9 ms; with lm_head  120.9 ms GPU (118.9-130.3), wall  121.4 ms | 3.28 GB at 27.1 GB/s -> 8.3 tokens/s (attention not included)
+
+## Generation, layers 64x4u32 + lm_head 256x1u32 (layer_vk gen ... greedy; identical tokens to results/run_gen_vk.txt):
+chat_bluetooth, 128 tokens: GPU per token median 75.4 ms, 12.6 tokens/s (85.7 ms / 10.9 before)
+agent_wifi, 13 tokens:     GPU per token median 77.6 ms, 11.7 tokens/s (84.8 ms / 10.6 before)

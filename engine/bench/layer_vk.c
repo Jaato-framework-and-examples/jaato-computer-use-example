@@ -219,7 +219,7 @@ static Scratch make_scratch(int TC) {
 }
 
 typedef struct {
-  VkPipeline rms, rms_add, split, reduce, gemm, qkv, scores, sm_stats, sm_tp, reduce_t, swiglu, add, split_q8, gemm_q8, gemv_q8, attn1;
+  VkPipeline rms, rms_add, split, reduce, gemm, qkv, scores, sm_stats, sm_tp, reduce_t, swiglu, add, split_q8, gemm_q8, gemv_q8, attn1, gemv_q8_wide;
 } Pipes;
 static Pipes P_;
 
@@ -593,7 +593,10 @@ static Gen *gen_open(Ctx *c, const char *dir, int TC) {
     memcpy(e->gp + l * NGP, q, sizeof q);
   }
   e->gp[NG - 2] = (Pass){"final rmsnorm", P_.rms, set_of(3, &e->gx, &md->gn, &e->xn), 1, 1, 1, {1}};
-  e->gp[NG - 1] = (Pass){"lm_head", P_.gemv_q8, set_of(4, &e->xn, &md->lmq, &e->logits, &md->lms), GV(VOCAB), 1, 1,
+  // lm_head: rows 148 KB wide; the 256x1 build reads them at the memory limit, 64x4 at about half
+  // (results/run_decode_lmhead.txt)
+  e->gp[NG - 1] = (Pass){"lm_head", P_.gemv_q8_wide, set_of(4, &e->xn, &md->lmq, &e->logits, &md->lms),
+                         (uint32_t)((VOCAB / 4 + 255) / 256), 1, 1,
                          {1, VOCAB, D, 1, VOCAB, 0}};
   return e;
 }
@@ -842,15 +845,17 @@ static int run_decode(Ctx *c, int bits, int runs) {
       {"32x8u32", gemv_q8_32x8_u32_spv, gemv_q8_32x8_u32_spv_len, 32, 4},
       {"64x4u4", gemv_q8_64x4_u4_spv, gemv_q8_64x4_u4_spv_len, 64, 4},
       {"64x4u32", gemv_q8_64x4_u32_spv, gemv_q8_64x4_u32_spv_len, 64, 4},
+      {"128x2u32", gemv_q8_128x2_u32_spv, gemv_q8_128x2_u32_spv_len, 128, 4},
+      {"256x1u32", gemv_q8_256x1_u32_spv, gemv_q8_256x1_u32_spv_len, 256, 4},
   }, v4[] = {
       {"32x8", gemv_q4_32x8_spv, gemv_q4_32x8_spv_len, 32, 8},
       {"64x4", gemv_q4_64x4_spv, gemv_q4_64x4_spv_len, 64, 8},
   }, *v = bits == 16 ? v16 : bits == 8 ? v8 : v4;
-  const int NV = bits == 16 ? 4 : bits == 8 ? 6 : 2;
+  const int NV = bits == 16 ? 4 : bits == 8 ? 8 : 2;
   #define DSET(d) (d.sc.size ? set_of(4, &x, &d.w, &y, &d.sc) : set_of(3, &x, &d.w, &y))
   #define PASS(nm, d, vi, ds_) (Pass){nm, pl[vi], ds_, (uint32_t)((d.N / v[vi].out + v[vi].NT - 1) / v[vi].NT), 1, 1, \
                                       {1, d.N, d.K, 1, d.N, 0}}
-  VkPipeline pl[6];
+  VkPipeline pl[8];
   for (int vi = 0; vi < NV; vi++) pl[vi] = make_pipeline(playout, v[vi].spv, v[vi].len);
   printf("one shape at a time (layer 0), median of %d runs:\n", runs);
   for (int j = 0; j < 6; j++) {
@@ -868,6 +873,31 @@ static int run_decode(Ctx *c, int bits, int runs) {
              e < 0.05 ? "(OK)" : "(CHECK)");
     }
   }
+  if (bits == 8) {  // lm_head (2048 -> 151936): workgroup shapes
+    struct { const char *name; const unsigned char *spv; unsigned len; int NT; } lv[] = {
+        {"64x4u32", gemv_q8_64x4_u32_spv, gemv_q8_64x4_u32_spv_len, 64},
+        {"64x8u32", gemv_q8_64x8_u32_spv, gemv_q8_64x8_u32_spv_len, 64},
+        {"64x16u32", gemv_q8_64x16_u32_spv, gemv_q8_64x16_u32_spv_len, 64},
+        {"128x2u32", gemv_q8_128x2_u32_spv, gemv_q8_128x2_u32_spv_len, 128},
+        {"256x1u32", gemv_q8_256x1_u32_spv, gemv_q8_256x1_u32_spv_len, 256},
+    };
+    VkDescriptorSet ds_head = DSET(head);
+    printf("lm_head 2048 -> 151936 (330.6 MB), median of %d runs, warm (each run 8 times back to back):\n", runs);
+    for (size_t vi = 0; vi < sizeof lv / sizeof lv[0]; vi++) {
+      VkPipeline lp = make_pipeline(playout, lv[vi].spv, lv[vi].len);
+      Pass one = {"lm_head", lp, ds_head, (uint32_t)((VOCAB / 4 + lv[vi].NT - 1) / lv[vi].NT), 1, 1,
+                  {1, VOCAB, D, 1, VOCAB, 0}};
+      Pass rep[8];
+      for (int r = 0; r < 8; r++) rep[r] = one;  // back to back: the GPU stays clocked up
+      memset(y.map, 0, y.size);
+      double t = median_ms(c, rep, 8, runs, NULL, NULL, NULL) / 8;
+      QAt qa = {head.w.map, head.sc.map, head.N, 8};
+      double e = check_gemv(x.map, y.map, head.K, head.N, q_at, &qa);
+      double mb = (head.w.size + head.sc.size) / 1e6;
+      printf("  %-16s %7.3f ms | %5.1f GB/s | error %.3f %s\n", lv[vi].name, t, mb / t, e, e < 0.05 ? "(OK)" : "(CHECK)");
+      vkDestroyPipeline(dev, lp, NULL);
+    }
+  }
   // one token: 36 layers x 5 projections + lm_head, one submission
   const int NP = LAYERS * 5 + 1;
   Pass *tok = malloc(sizeof(Pass) * NP);
@@ -875,10 +905,18 @@ static int run_decode(Ctx *c, int bits, int runs) {
   for (int l = 0; l < LAYERS; l++)
     for (int j = 0; j < 5; j++) tds[l * 5 + j] = DSET(m[l][j]);
   tds[NP - 1] = DSET(head);
+  VkPipeline pl_head = bits == 8 ? make_pipeline(playout, gemv_q8_256x1_u32_spv, gemv_q8_256x1_u32_spv_len) : NULL;
+  for (int pass2 = 0; pass2 < (bits == 8 ? 2 : 1); pass2++)
   for (int vi = 0; vi < NV; vi++) {
+    const int headwide = pass2 == 1;
+    if (headwide) printf("(lm_head on 256x1u32) ");
     for (int l = 0; l < LAYERS; l++)
       for (int j = 0; j < 5; j++) tok[l * 5 + j] = PASS(names[j], m[l][j], vi, tds[l * 5 + j]);
     tok[NP - 1] = PASS(names[5], head, vi, tds[NP - 1]);
+    if (bits == 8 && headwide) {  // lm_head on the 256x1 unrolled build, whatever the layers use
+      tok[NP - 1].pl = pl_head;
+      tok[NP - 1].gx = (uint32_t)((VOCAB / 4 + 255) / 256);
+    }
     double lo, hi, wall, tl = median_ms(c, tok, NP - 1, runs, NULL, NULL, NULL);
     double tt = median_ms(c, tok, NP, runs, &lo, &hi, &wall);
     printf("one token, %-6s: 36 layers %6.1f ms; with lm_head %6.1f ms GPU (%.1f-%.1f), wall %6.1f ms | %.2f GB at %4.1f GB/s"
@@ -923,7 +961,8 @@ static void setup(Ctx *c) {
                make_pipeline(playout, gemm_splitk_8x4_q8_spv, gemm_splitk_8x4_q8_spv_len),
                make_pipeline(playout, gemm_reg_8x4_mf_q8_spv, gemm_reg_8x4_mf_q8_spv_len),
                make_pipeline(playout, gemv_q8_64x4_u32_spv, gemv_q8_64x4_u32_spv_len),
-               make_pipeline(playout, attn_decode_spv, attn_decode_spv_len)};
+               make_pipeline(playout, attn_decode_spv, attn_decode_spv_len),
+               make_pipeline(playout, gemv_q8_256x1_u32_spv, gemv_q8_256x1_u32_spv_len)};
 
   VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL,
                                  VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, qfam};
