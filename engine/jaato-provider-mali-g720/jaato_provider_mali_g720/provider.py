@@ -13,7 +13,10 @@ import json
 import logging
 from typing import Any, Dict, List, Optional, Set
 
+from jaato_server.shared.plugins.model_provider._openai_compat.converters import tool_schema_to_openai
+from jaato_server.shared.plugins.model_provider._text_tool_calls import Dialect, ParsedMarkup, rewrite_text_tool_calls
 from jaato_server.shared.plugins.model_provider.base import ModalityCapabilityMixin, ProviderConfig
+from jaato_server.shared.tool_id_map import name_to_id
 from jaato_sdk.plugins.model_provider.types import (
     CancelToken,
     FinishReason,
@@ -27,15 +30,27 @@ from jaato_sdk.plugins.model_provider.types import (
     ToolResult,
     ToolSchema,
     TurnResult,
+    render_result_for_model,
 )
 
-from . import chat, engine
+from . import chat, engine, qwen_tools
 from .tokenizer import QwenTokenizer
 
 logger = logging.getLogger(__name__)
 
 # The one model the engine runs (export_q8.py's format of Qwen2.5-3B-Instruct).
 MODEL = "qwen2.5-3b-instruct-q8"
+
+
+def _parse_qwen(text: str):
+    r = qwen_tools.parse(text)
+    return None if r is None else ParsedMarkup(before=r[0], after=r[1], calls=r[2])
+
+
+# Qwen2.5's tool calls are text (<tool_call> blocks): read with jaato's own
+# rewrite_text_tool_calls, so its rules hold (offered tools only, by wire id;
+# all or nothing).
+QWEN_TOOL_CALLS = Dialect(name="qwen2.5", markers=qwen_tools.MARKERS, parse=_parse_qwen)
 
 
 # ==================== History serialization ====================
@@ -167,18 +182,12 @@ class MaliG720Provider(ModalityCapabilityMixin):
         on_thinking=None,
         tool_choice: Optional[Dict[str, Any]] = None,
     ) -> TurnResult:
-        """Renders the conversation with Qwen's chat template and generates greedily."""
-        if tools:
-            raise NotImplementedError(f"mali_g720: tool calls are not implemented yet ({len(tools)} tools passed)")
+        """Renders the conversation (and tools) with Qwen's chat template, generates greedily, and reads
+        the reply's <tool_call> blocks into function calls."""
         if response_schema:
             raise NotImplementedError("mali_g720: structured output is not supported")
-        turns = []
-        for m in messages:
-            if any(p.function_call or p.function_response for p in m.parts):
-                raise NotImplementedError("mali_g720: tool calls are not implemented yet (tool parts in history)")
-            role = {Role.USER: "user", Role.MODEL: "assistant"}[m.role]
-            turns.append((role, m.text or ""))
-        ids = self._tok.encode(chat.render(system_instruction, turns))
+        wire_tools = [tool_schema_to_openai(t) for t in tools] if tools else None  # names as jaato's wire ids
+        ids = self._tok.encode(chat.render(system_instruction, self._chat_messages(messages), wire_tools))
         if len(ids) + self._max_new > self._ctx:
             raise ValueError(f"mali_g720: prompt {len(ids)} + {self._max_new} new tokens exceed the engine's "
                              f"context of {self._ctx}")
@@ -186,13 +195,38 @@ class MaliG720Provider(ModalityCapabilityMixin):
         stopped = bool(new) and new[-1] in self._stop
         text = self._tok.decode(new[:-1] if stopped else new)
         logger.info("mali_g720: %d prompt tokens in %.0f ms, %d new in %.0f ms", len(ids), prompt_ms, len(new), gen_ms)
-        if on_chunk and text:
-            on_chunk(text)
         self._last_usage = TokenUsage(prompt_tokens=len(ids), output_tokens=len(new),
                                       total_tokens=len(ids) + len(new))
         response = ProviderResponse(parts=[Part.from_text(text)], usage=self._last_usage,
                                     finish_reason=FinishReason.STOP if stopped else FinishReason.MAX_TOKENS)
+        response, _ = rewrite_text_tool_calls(response, dialects=(QWEN_TOOL_CALLS,), tools=tools,
+                                              call_id_prefix="mali_g720")
+        if on_chunk and response.get_text():
+            on_chunk(response.get_text())
+        if on_function_call:
+            for call in response.get_function_calls():
+                on_function_call(call)
         return TurnResult.from_provider_response(response)
+
+    @staticmethod
+    def _chat_messages(messages: List[Message]) -> List[Dict[str, Any]]:
+        """jaato's history as the chat template's messages: calls by wire id, results as jaato renders them."""
+        out: List[Dict[str, Any]] = []
+        for m in messages:
+            calls = [p.function_call for p in m.parts if p.function_call]
+            results = [p.function_response for p in m.parts if p.function_response]
+            if results:
+                for r in results:
+                    out.append({"role": "tool", "content": render_result_for_model(
+                        r.result, r.model_suffix, untrusted=r.untrusted, untrusted_source=r.untrusted_source)})
+                if m.text:
+                    out.append({"role": "user", "content": m.text})
+            elif m.role == Role.MODEL:
+                out.append({"role": "assistant", "content": m.text or "",
+                            "tool_calls": [{"name": name_to_id(c.name), "arguments": c.args} for c in calls]})
+            else:
+                out.append({"role": "user", "content": m.text or ""})
+        return out
 
     # ==================== Token Management ====================
 
