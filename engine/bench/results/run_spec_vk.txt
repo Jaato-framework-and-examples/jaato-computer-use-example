@@ -66,3 +66,10 @@ tokens: IDENTICAL in every run
 Matrix-vector passes now cost the same for 2 tokens as for 1; attention re-reads the cache per row (and per query head),
 so passes of 5+ tokens cost more than the extra kept proposals save. Default cap: 3 proposals (2.25 tokens per pass,
 about half the wall time of one token per pass on this prompt). Free text gains nothing (1.05 tokens per pass).
+
+## 4. In the app (operator profile, sampled), task 'Go to the Home screen.'; before: results/../../app/results/run_compact_screen.txt
+before speculation: model 1  24 new in 2.31 s; model 2  23 new in 2.19 s; model 3  39 new (free text) in 3.95 s
+[model 1]  3.23s: prompt 2068 (1920 reused) read 1.73s, 24 new in 10 passes, 1.47s
+[model 2]  2.84s: prompt 2280 (2048 reused) read 1.72s, 23 new in 7 passes, 1.11s
+[model 3]  6.36s: prompt 2525 (2176 reused) read 2.65s, 32 new in 26 passes, 3.70s
+Tool calls: 1.6-2.0x faster. Free text: 116 ms per token instead of 101 (refused proposals cost a little).
